@@ -15,9 +15,6 @@ targets:
     settings:
       Base:
         SWIFT_VERSION: "5.9"
-    entitlements: LightDrift/LightDrift.entitlements
-    schemes:
-      - LightDrift
     info:
       CFBundleName: "LightDrift"
       CFBundleDisplayName: "LightDrift"
