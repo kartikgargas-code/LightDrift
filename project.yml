@@ -1,25 +1,41 @@
 name: LightDrift
+
+options:
+  bundleIdPrefix: com.lightdrift
+  deploymentTarget:
+    iOS: "16.0"
+
 settings:
-  SDK: iphoneos
-  DEPLOYMENT_TARGET: "16.0"
-  TARGET_NAME: LightDrift
-  PRODUCT_NAME: "$(TARGET_NAME)"
-  MARKETING_VERSION: "1.0"
-  CURRENT_PROJECT_VERSION: "1"
-  BUNDLE_IDENTIFIER: "com.lightdrift.app"
+  base:
+    SWIFT_VERSION: "5.9"
+    MARKETING_VERSION: "1.0"
+    CURRENT_PROJECT_VERSION: "1"
+
 targets:
-  - name: LightDrift
+  LightDrift:
+    type: application
     platform: iOS
-    debug:
-      SWIFT_ACTIVE_COMPILATION_CONDITIONS: ""
-    release:
-      SWIFT_ACTIVE_COMPILATION_CONDITIONS: ""
+    deploymentTarget: "16.0"
     sources:
-      - LightDrift/Sources/**/*.swift
+      - LightDrift/Sources
     resources:
-      - LightDrift/Resources/**/*
-    entitlements: LightDrift/LightDrift.entitlements
-projects:
+      - path: LightDrift/Resources
+        excludes:
+          - Info.plist
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.lightdrift.app
+        PRODUCT_NAME: LightDrift
+        INFOPLIST_FILE: LightDrift/Resources/Info.plist
+        TARGETED_DEVICE_FAMILY: "1"
+
+schemes:
   - name: LightDrift
-    targets:
-      - LightDrift
+    shared: true
+    build:
+      targets:
+        LightDrift: all
+    run:
+      config: Debug
+    test:
+      config: Debug

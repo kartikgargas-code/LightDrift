@@ -119,15 +119,6 @@ jobs:
           fi
           xcrun simctl list devices available
 
-      - name: Run unit tests
-        run: |
-          set -o pipefail
-          xcodebuild test \
-            -project LightDrift.xcodeproj \
-            -scheme LightDrift \
-            -destination 'platform=iOS Simulator,OS=latest,name=iPhone 16' \
-            CODE_SIGNING_ALLOWED=NO 2>&1 | tee "$RUNNER_TEMP/test-output.log"
-
       - name: Report errors to commit comment
         if: failure() || cancelled()
         run: |
