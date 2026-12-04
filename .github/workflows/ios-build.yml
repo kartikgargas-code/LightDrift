@@ -91,9 +91,104 @@ jobs:
 
       - name: Package unsigned IPA container
         run: |
+          rm -rf "$RUNNER_TEMP/Payload"
           mkdir -p "$RUNNER_TEMP/Payload"
           cp -R "$RUNNER_TEMP/DerivedData/Build/Products/Release-iphoneos/LightDrift.app" "$RUNNER_TEMP/Payload/"
-          ditto -c -k --sequesterRsrc --keepParent "$RUNNER_TEMP/Payload" "$RUNNER_TEMP/LightDrift-unsigned.ipa"
+          xattr -cr "$RUNNER_TEMP/Payload" 2>/dev/null || true
+          rm -f "$RUNNER_TEMP/LightDrift-unsigned.ipa"
+          cd "$RUNNER_TEMP"
+          zip -qry "$RUNNER_TEMP/LightDrift-unsigned.ipa" Payload
+          ls -l "$RUNNER_TEMP/LightDrift-unsigned.ipa"
+
+      - name: Verify IPA archive
+        run: |
+          set -uo pipefail
+          IPA="$RUNNER_TEMP/LightDrift-unsigned.ipa"
+          REPORT="$RUNNER_TEMP/ipa-verification.txt"
+          FAIL=0
+
+          {
+            echo "=== IPA verification (run ${{ github.run_number }} / ${{ github.sha }}) ==="
+            echo
+            echo "--- archive size ---"
+            ls -l "$IPA" 2>&1 || true
+            stat -f "%z bytes" "$IPA" 2>&1 || true
+            echo
+            echo "--- unzip -t ---"
+          } > "$REPORT"
+
+          if unzip -t "$IPA" >> "$REPORT" 2>&1; then
+            echo "RESULT: archive passes unzip -t" >> "$REPORT"
+          else
+            echo "RESULT: unzip -t found errors" >> "$REPORT"
+            FAIL=1
+          fi
+          echo >> "$REPORT"
+
+          {
+            echo "--- unzip -l ---"
+            unzip -l "$IPA" 2>&1 || true
+            echo
+            echo "--- entry names ---"
+            unzip -Z1 "$IPA" 2>&1 || true
+            echo
+          } >> "$REPORT"
+
+          ENTRIES=$(unzip -Z1 "$IPA" 2>/dev/null || true)
+
+          MISPLACED=$(printf '%s\n' "$ENTRIES" | grep -v '^Payload/LightDrift\.app/' | grep -v '^Payload/$' || true)
+          if [ -z "$MISPLACED" ]; then
+            echo "RESULT: every entry sits under Payload/LightDrift.app/" >> "$REPORT"
+          else
+            echo "RESULT: entries outside Payload/LightDrift.app/:" >> "$REPORT"
+            printf '%s\n' "$MISPLACED" | head -40 >> "$REPORT"
+            FAIL=1
+          fi
+
+          JUNK=$(printf '%s\n' "$ENTRIES" | grep -E '(^|/)__MACOSX/?$|(^|/)\._' || true)
+          if [ -z "$JUNK" ]; then
+            echo "RESULT: no __MACOSX folder and no ._ files" >> "$REPORT"
+          else
+            echo "RESULT: forbidden __MACOSX / ._ entries:" >> "$REPORT"
+            printf '%s\n' "$JUNK" | head -40 >> "$REPORT"
+            FAIL=1
+          fi
+
+          rm -rf "$RUNNER_TEMP/IPAExtract"
+          mkdir -p "$RUNNER_TEMP/IPAExtract"
+          if unzip -q "$IPA" -d "$RUNNER_TEMP/IPAExtract" >> "$REPORT" 2>&1; then
+            APPDIR="$RUNNER_TEMP/IPAExtract/Payload/LightDrift.app"
+            if [ -f "$APPDIR/Info.plist" ]; then
+              echo "RESULT: Payload/LightDrift.app/Info.plist present" >> "$REPORT"
+            else
+              echo "RESULT: Payload/LightDrift.app/Info.plist MISSING" >> "$REPORT"
+              FAIL=1
+            fi
+            echo >> "$REPORT"
+            echo "--- file Payload/LightDrift.app/LightDrift ---" >> "$REPORT"
+            if [ -f "$APPDIR/LightDrift" ]; then
+              FILE_OUT=$(file "$APPDIR/LightDrift" 2>&1 || true)
+              echo "$FILE_OUT" >> "$REPORT"
+              if printf '%s' "$FILE_OUT" | grep -qi 'Mach-O' && printf '%s' "$FILE_OUT" | grep -qi 'arm64'; then
+                echo "RESULT: executable is a Mach-O arm64 binary" >> "$REPORT"
+              else
+                echo "RESULT: executable is not a Mach-O arm64 binary" >> "$REPORT"
+                FAIL=1
+              fi
+            else
+              echo "RESULT: executable Payload/LightDrift.app/LightDrift MISSING" >> "$REPORT"
+              FAIL=1
+            fi
+          else
+            echo "RESULT: archive could not be extracted" >> "$REPORT"
+            FAIL=1
+          fi
+
+          echo >> "$REPORT"
+          if [ "$FAIL" = "0" ]; then echo "VERDICT: PASS" >> "$REPORT"; else echo "VERDICT: FAIL" >> "$REPORT"; fi
+
+          cat "$REPORT"
+          exit "$FAIL"
 
       - name: TASK 3 - IPA ICON CHECK
         run: |
@@ -149,6 +244,37 @@ jobs:
             fi
           } > "$RUNNER_TEMP/error-report.txt"
           python3 - "$RUNNER_TEMP/error-report.txt" <<'PY'
+          import json, sys, urllib.request
+          body = open(sys.argv[1]).read()
+          data = json.dumps({"body": body}).encode()
+          req = urllib.request.Request(
+              "${{ github.api_url }}/repos/${{ github.repository }}/commits/${{ github.sha }}/comments",
+              data=data,
+              headers={
+                  "Authorization": "Bearer ${{ secrets.GITHUB_TOKEN }}",
+                  "Accept": "application/vnd.github+json",
+              },
+              method="POST",
+          )
+          urllib.request.urlopen(req)
+          PY
+
+      - name: Post IPA verification to commit comment
+        if: always()
+        run: |
+          REPORT="$RUNNER_TEMP/ipa-verification.txt"
+          OUT="$RUNNER_TEMP/ipa-verification-comment.txt"
+          {
+            echo "IPA verification for run ${{ github.run_number }} (${{ github.sha }})"
+            echo
+            if [ -f "$REPORT" ]; then
+              head -c 60000 "$REPORT"
+            else
+              echo "No IPA verification report was produced: the job stopped before the archive was checked."
+            fi
+          } > "$OUT"
+          cat "$OUT"
+          python3 - "$OUT" <<'PY'
           import json, sys, urllib.request
           body = open(sys.argv[1]).read()
           data = json.dumps({"body": body}).encode()
