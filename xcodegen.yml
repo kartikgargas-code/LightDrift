@@ -1,11 +1,26 @@
 project: LightDrift
+settings:
+  SDK: iphoneos
+  DEPLOYMENT_TARGET: "16.0"
+  TARGET_NAME: LightDrift
+  PRODUCT_NAME: "LightDrift"
+  MARKETING_VERSION: "1.0"
+  CURRENT_PROJECT_VERSION: "1"
+  BUNDLE_IDENTIFIER: "com.lightdrift.app"
 targets:
   LightDrift:
     platform: iOS
-    sources: LightDrift/Sources/**/*
+    sources: LightDrift/Sources/**/*.swift
     resources: LightDrift/Resources/**/*
     settings:
       Base:
-        SDK: iphoneos
-        DEPLOYMENT_TARGET: "16.0"
+        SWIFT_VERSION: "5.9"
     entitlements: LightDrift/LightDrift.entitlements
+    schemes:
+      - LightDrift
+    info:
+      CFBundleName: "LightDrift"
+      CFBundleDisplayName: "LightDrift"
+      CFBundleVersion: "1.0"
+      CFBundleShortVersionString: "1.0"
+    dependencies: []
