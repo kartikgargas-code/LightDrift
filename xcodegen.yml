@@ -21,3 +21,6 @@ targets:
       CFBundleVersion: "1.0"
       CFBundleShortVersionString: "1.0"
     entitlements: LightDrift/LightDrift.entitlements
+schemes:
+  - name: LightDrift
+    shared: true
