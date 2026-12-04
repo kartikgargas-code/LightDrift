@@ -1,0 +1,11 @@
+project: LightDrift
+targets:
+  LightDrift:
+    platform: iOS
+    sources: LightDrift/Sources/**/*
+    resources: LightDrift/Resources/**/*
+    settings:
+      Base:
+        SDK: iphoneos
+        DEPLOYMENT_TARGET: "16.0"
+    entitlements: LightDrift/LightDrift.entitlements
