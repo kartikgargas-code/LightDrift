@@ -1,0 +1,7 @@
+.agent_tmp/
+DerivedData/
+*.ipa
+*.xcworkspace
+*.xcodeproj
+build/
+*.swift.modules/

@@ -1,0 +1,410 @@
+name: iOS Build
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+# Let only one run per branch run at a time. A newer push waits for the
+# run already in progress instead of cancelling it.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Select newest Xcode 26
+        run: |
+          XCODE=$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)
+          echo "Selecting $XCODE"
+          sudo xcode-select -s "$XCODE/Contents/Developer"
+          xcodebuild -version
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        run: xcodegen generate
+
+
+      - name: Verify Xcode 26 AlarmKit custom sound API
+        run: |
+          cat > "$RUNNER_TEMP/AlarmKitSoundProbe.swift" <<'SWIFT'
+          import ActivityKit
+          import AlarmKit
+          import SwiftUI
+
+          struct ProbeMetadata: AlarmMetadata {}
+
+          func makeConfiguration(
+              schedule: Alarm.Schedule,
+              attributes: AlarmAttributes<ProbeMetadata>
+          ) -> AlarmManager.AlarmConfiguration<ProbeMetadata> {
+              let sound: AlertConfiguration.AlertSound = .named("probe.mp3")
+              return .alarm(schedule: schedule, attributes: attributes, sound: sound)
+          }
+          SWIFT
+          xcrun --sdk iphoneos swiftc \
+            -target arm64-apple-ios26.0 \
+            -sdk "$(xcrun --sdk iphoneos --show-sdk-path)" \
+            -typecheck "$RUNNER_TEMP/AlarmKitSoundProbe.swift"
+
+      - name: Verify iOS 26 Lock Screen widget and control APIs
+        run: |
+          cat > "$RUNNER_TEMP/LockScreenProbe.swift" <<'SWIFT'
+          import AppIntents
+          import SwiftUI
+          import WidgetKit
+
+          enum AlarmDestination: String, AppEnum {
+              case nextAlarm
+
+              static let typeDisplayRepresentation = TypeDisplayRepresentation(name: "Alarm Destination")
+              static let caseDisplayRepresentations: [Self: DisplayRepresentation] = [
+                  .nextAlarm: "Next Alarm"
+              ]
+          }
+
+          struct OpenNextAlarmIntent: OpenIntent {
+              static let title: LocalizedStringResource = "Open Next Alarm"
+
+              @Parameter(title: "Destination")
+              var target: AlarmDestination
+
+              init() {
+                  target = .nextAlarm
+              }
+          }
+
+          struct AlarmControl: ControlWidget {
+              var body: some ControlWidgetConfiguration {
+                  StaticControlConfiguration(kind: "com.lightdrift.next-alarm-control") {
+                      ControlWidgetButton(action: OpenNextAlarmIntent()) {
+                          Label("Next Alarm", systemImage: "alarm")
+                      }
+                  }
+              }
+          }
+
+          let lockScreenFamilies: [WidgetFamily] = [
+              .accessoryCircular,
+              .accessoryRectangular,
+              .accessoryInline
+          ]
+          SWIFT
+          xcrun --sdk iphoneos swiftc \
+            -target arm64-apple-ios26.0 \
+            -sdk "$(xcrun --sdk iphoneos --show-sdk-path)" \
+            -typecheck "$RUNNER_TEMP/LockScreenProbe.swift"
+
+      - name: Ensure iPhone 16 simulator exists
+        run: |
+          set -e
+          if ! xcrun simctl list devices available | grep -q "iPhone 16 ("; then
+            RUNTIME_ID=$(xcrun simctl list runtimes --json | python3 -c "import json,sys; d=json.load(sys.stdin); ids=[r['identifier'] for r in d['runtimes'] if r.get('platform','iOS')=='iOS']; print(sorted(ids)[-1])")
+            if xcrun simctl list devicetypes | grep -q "com.apple.CoreSimulator.SimDeviceType.iPhone-16 "; then
+              DEVTYPE=com.apple.CoreSimulator.SimDeviceType.iPhone-16
+            else
+              DEVTYPE=$(xcrun simctl list devicetypes | grep -oE "com.apple.CoreSimulator.SimDeviceType.iPhone-1[0-9]+" | sort -V | tail -1)
+            fi
+            echo "No iPhone 16 simulator on this runner image — creating one ($DEVTYPE on $RUNTIME_ID)"
+            xcrun simctl create "iPhone 16" "$DEVTYPE" "$RUNTIME_ID"
+          fi
+          xcrun simctl list devices available
+
+      - name: Run unit tests
+        run: |
+          set -o pipefail
+          xcodebuild test \
+            -project LightDrift.xcodeproj \
+            -scheme LightDrift \
+            -destination 'platform=iOS Simulator,OS=latest,name=iPhone 16' \
+            CODE_SIGNING_ALLOWED=NO 2>&1 | tee "$RUNNER_TEMP/test-output.log"
+
+      - name: Report errors to commit comment
+        if: failure() || cancelled()
+        run: |
+          {
+            echo "CI error report for run ${{ github.run_number }} (${{ github.sha }})"
+            echo
+            LOG="$RUNNER_TEMP/test-output.log"
+            if [ -f "$LOG" ]; then
+              grep -E "error:|error \}|Failing tests:|Test Case .* failed|Testing failed:" \
+                "$LOG" | sort -u | head -60 || true
+            else
+              echo "Build cancelled before any step ran (runner problem)"
+            fi
+          } > "$RUNNER_TEMP/error-report.txt"
+          python3 - "$RUNNER_TEMP/error-report.txt" <<'PY'
+          import json, sys, urllib.request
+          body = open(sys.argv[1]).read()
+          data = json.dumps({"body": body}).encode()
+          req = urllib.request.Request(
+              "${{ github.api_url }}/repos/${{ github.repository }}/commits/${{ github.sha }}/comments",
+              data=data,
+              headers={
+                  "Authorization": "Bearer ${{ secrets.GITHUB_TOKEN }}",
+                  "Accept": "application/vnd.github+json",
+              },
+              method="POST",
+          )
+          urllib.request.urlopen(req)
+          PY
+
+      - name: Build unsigned device application
+        run: |
+          set -o pipefail
+          xcodebuild build \
+            -project LightDrift.xcodeproj \
+            -scheme LightDrift \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath "$RUNNER_TEMP/DerivedData" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY=""
+
+      - name: Stamp build number and commit
+        run: |
+          APP="$RUNNER_TEMP/DerivedData/Build/Products/Release-iphoneos/LightDrift.app"
+          for P in "$APP/Info.plist" "$APP/PlugIns/LightDriftWidgetExtension.appex/Info.plist"; do
+            /usr/libexec/PlistBuddy -c "Set :CFBundleVersion ${{ github.run_number }}" "$P"
+            /usr/libexec/PlistBuddy -c "Add :LightDriftBuildStamp string ${{ github.sha }}" "$P" 2>/dev/null \
+              || /usr/libexec/PlistBuddy -c "Set :LightDriftBuildStamp ${{ github.sha }}" "$P"
+            /usr/libexec/PlistBuddy -c "Print :CFBundleVersion" "$P"
+            /usr/libexec/PlistBuddy -c "Print :LightDriftBuildStamp" "$P"
+          done
+
+      - name: Verify built AlarmKit usage description
+        run: |
+          PLIST="$RUNNER_TEMP/DerivedData/Build/Products/Release-iphoneos/LightDrift.app/Info.plist"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :NSAlarmKitUsageDescription' "$PLIST")" = \
+            "Alarm Clock schedules alarms you explicitly create and test."
+
+      - name: Verify bundled built-in alarm sounds
+        run: |
+          APP="$RUNNER_TEMP/DerivedData/Build/Products/Release-iphoneos/LightDrift.app"
+          for f in classic-bell digital gentle-wake morning pulse chime soft bright; do
+            test -f "$APP/BuiltInSounds/$f.wav" || { echo "Missing bundled sound: $f.wav"; exit 1; }
+          done
+          echo "All 8 built-in alarm sounds are bundled."
+
+      - name: Embed production App Group entitlement metadata
+        run: |
+          set -euo pipefail
+          APP="$RUNNER_TEMP/DerivedData/Build/Products/Release-iphoneos/LightDrift.app"
+          WIDGET="$APP/PlugIns/LightDriftWidgetExtension.appex"
+          FRAMEWORK="$APP/Frameworks/LightDriftShared.framework"
+          ENTITLEMENTS="$RUNNER_TEMP/LightDrift-production-entitlements.plist"
+
+          cat > "$ENTITLEMENTS" <<'PLIST'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>com.apple.security.application-groups</key>
+            <array>
+              <string>group.com.lightdrift.app</string>
+            </array>
+            <key>com.apple.developer.live-activity</key>
+            <true/>
+          </dict>
+          </plist>
+          PLIST
+
+          codesign --force --sign - "$FRAMEWORK"
+          codesign --force --sign - --entitlements "$ENTITLEMENTS" --generate-entitlement-der "$WIDGET"
+          codesign --force --sign - --entitlements "$ENTITLEMENTS" --generate-entitlement-der "$APP"
+          codesign --verify --deep --strict "$APP"
+
+          codesign -d --entitlements :- "$APP" > "$RUNNER_TEMP/app-entitlements.plist" 2>/dev/null
+          codesign -d --entitlements :- "$WIDGET" > "$RUNNER_TEMP/widget-entitlements.plist" 2>/dev/null
+          test "$(/usr/libexec/PlistBuddy -c 'Print :com.apple.security.application-groups:0' "$RUNNER_TEMP/app-entitlements.plist")" = "group.com.lightdrift.app"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :com.apple.security.application-groups:0' "$RUNNER_TEMP/widget-entitlements.plist")" = "group.com.lightdrift.app"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :com.apple.developer.live-activity' "$RUNNER_TEMP/app-entitlements.plist")" = "true"
+
+      - name: Package unsigned IPA container
+        run: |
+          mkdir -p "$RUNNER_TEMP/Payload"
+          cp -R "$RUNNER_TEMP/DerivedData/Build/Products/Release-iphoneos/LightDrift.app" "$RUNNER_TEMP/Payload/"
+          ditto -c -k --sequesterRsrc --keepParent "$RUNNER_TEMP/Payload" "$RUNNER_TEMP/LightDrift-unsigned.ipa"
+
+      - name: TASK 3 - IPA ICON CHECK
+        run: |
+          set -euo pipefail
+          IPA="$RUNNER_TEMP/LightDrift-unsigned.ipa"
+          TMPDIR="$RUNNER_TEMP/IconCheck"
+          rm -rf "$TMPDIR"
+          mkdir -p "$TMPDIR"
+          unzip -q "$IPA" -d "$TMPDIR"
+          
+          # Find all icon files in the IPA
+          echo "=== IPA ICON CHECK ==="
+          ICON_FILES=$(find "$TMPDIR" -name "*.png" -o -name "*.icns" -o -name "AppIcon*" | sort)
+          if [ -z "$ICON_FILES" ]; then
+            echo "IPA ICON CHECK: NO ICON FILES FOUND in IPA"
+          else
+            while IFS= read -r icon; do
+              BYTES=$(stat -f%z "$icon" 2>/dev/null || stat -c%s "$icon" 2>/dev/null)
+              # Compare with source
+              SOURCE_ICON="LightDrift/Assets.xcassets/AppIcon.appiconset/AppIcon.png"
+              if [ -f "$SOURCE_ICON" ]; then
+                SOURCE_BYTES=$(stat -f%z "$SOURCE_ICON" 2>/dev/null || stat -c%s "$SOURCE_ICON" 2>/dev/null)
+                if [ "$BYTES" = "$SOURCE_BYTES" ]; then
+                  MATCHES="yes"
+                else
+                  MATCHES="no"
+                fi
+              else
+                MATCHES="source-missing"
+              fi
+              echo "IPA ICON CHECK: $icon bytes=$BYTES matchesSource=$MATCHES"
+            done <<< "$ICON_FILES"
+          fi
+
+      - name: Upload unsigned IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: LightDrift-unsigned-ipa
+          path: ${{ runner.temp }}/LightDrift-unsigned.ipa
+          if-no-files-found: error
+
+  diagnostic-ipa:
+    runs-on: macos-15
+    timeout-minutes: 30
+    if: false
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Select Xcode 26
+        run: sudo xcode-select -s /Applications/Xcode_26.0.app/Contents/Developer
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        run: xcodegen generate
+
+      - name: Verify diagnostic build settings
+        run: |
+          set -euo pipefail
+          SETTINGS="$RUNNER_TEMP/diagnostic-settings.txt"
+          xcodebuild -project LightDrift.xcodeproj -target LightDrift -configuration Diagnostic -showBuildSettings > "$SETTINGS"
+          grep -E 'PRODUCT_BUNDLE_IDENTIFIER|CODE_SIGN_ENTITLEMENTS|SWIFT_ACTIVE_COMPILATION_CONDITIONS' "$SETTINGS"
+          grep -Eq 'PRODUCT_BUNDLE_IDENTIFIER = com\.lightdrift\.app\.diagnostic[[:space:]]*$' "$SETTINGS"
+          grep -Eq 'CODE_SIGN_ENTITLEMENTS = LightDrift/LightDriftDiagnostic\.entitlements[[:space:]]*$' "$SETTINGS"
+          grep -Eq 'SWIFT_ACTIVE_COMPILATION_CONDITIONS = .*DIAGNOSTIC_BUILD' "$SETTINGS"
+
+      - name: Run diagnostic configuration tests
+        run: |
+          set -o pipefail
+          xcodebuild test \
+            -project LightDrift.xcodeproj \
+            -scheme LightDrift \
+            -configuration Diagnostic \
+            -destination 'platform=iOS Simulator,OS=latest,name=iPhone 16' \
+            CODE_SIGNING_ALLOWED=NO \
+            ENABLE_TESTABILITY=YES
+
+      - name: Build production reference and diagnostic application
+        run: |
+          set -o pipefail
+          xcodebuild build \
+            -project LightDrift.xcodeproj \
+            -scheme LightDrift \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath "$RUNNER_TEMP/ProductionDerivedData" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY=""
+          xcodebuild build \
+            -project LightDrift.xcodeproj \
+            -scheme LightDrift \
+            -configuration Diagnostic \
+            -sdk iphoneos \
+            -derivedDataPath "$RUNNER_TEMP/DiagnosticDerivedData" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY=""
+
+      - name: Verify diagnostic isolation and embedded structure
+        run: |
+          set -euo pipefail
+          APP="$RUNNER_TEMP/DiagnosticDerivedData/Build/Products/Diagnostic-iphoneos/LightDrift.app"
+          WIDGET="$APP/PlugIns/LightDriftWidgetExtension.appex"
+          FRAMEWORK="$APP/Frameworks/LightDriftShared.framework"
+
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Info.plist")" = "com.lightdrift.app.diagnostic"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleDisplayName' "$APP/Info.plist")" = "LightDrift Diagnostic"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :LightDriftAppGroupIdentifier' "$APP/Info.plist")" = "group.com.lightdrift.app.diagnostic"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$WIDGET/Info.plist")" = "com.lightdrift.app.diagnostic.widget"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleDisplayName' "$WIDGET/Info.plist")" = "LightDrift Diagnostic"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :LightDriftAppGroupIdentifier' "$WIDGET/Info.plist")" = "group.com.lightdrift.app.diagnostic"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$FRAMEWORK/Info.plist")" = "com.lightdrift.app.diagnostic.shared"
+          test -x "$APP/LightDrift"
+          test -x "$WIDGET/LightDriftWidgetExtension"
+          test -x "$FRAMEWORK/LightDriftShared"
+
+          APP_SETTINGS="$(xcodebuild -project LightDrift.xcodeproj -target LightDrift -configuration Diagnostic -showBuildSettings)"
+          WIDGET_SETTINGS="$(xcodebuild -project LightDrift.xcodeproj -target LightDriftWidgetExtension -configuration Diagnostic -showBuildSettings)"
+          grep -q 'CODE_SIGN_ENTITLEMENTS = LightDrift/LightDriftDiagnostic.entitlements' <<< "$APP_SETTINGS"
+          grep -q 'CODE_SIGN_ENTITLEMENTS = LightDriftWidgetExtension/LightDriftWidgetExtensionDiagnostic.entitlements' <<< "$WIDGET_SETTINGS"
+          ! grep -q 'com.apple.security.application-groups' LightDrift/LightDriftDiagnostic.entitlements
+          ! grep -q 'com.apple.security.application-groups' LightDriftWidgetExtension/LightDriftWidgetExtensionDiagnostic.entitlements
+          grep -q 'DiagnosticAlarmSchedulingService' LightDrift/AlarmCoordinator.swift
+          grep -q '#if DIAGNOSTIC_BUILD' LightDrift/AlarmKitSchedulingService.swift
+
+      - name: Verify arm64 linkage and runpaths
+        run: |
+          set -euo pipefail
+          APP="$RUNNER_TEMP/DiagnosticDerivedData/Build/Products/Diagnostic-iphoneos/LightDrift.app"
+          WIDGET_EXEC="$APP/PlugIns/LightDriftWidgetExtension.appex/LightDriftWidgetExtension"
+          FRAMEWORK_EXEC="$APP/Frameworks/LightDriftShared.framework/LightDriftShared"
+
+          test "$(lipo -archs "$APP/LightDrift")" = "arm64"
+          test "$(lipo -archs "$WIDGET_EXEC")" = "arm64"
+          test "$(lipo -archs "$FRAMEWORK_EXEC")" = "arm64"
+          otool -L "$WIDGET_EXEC" | grep -q '@rpath/LightDriftShared.framework/LightDriftShared'
+          otool -l "$WIDGET_EXEC" | grep -A2 LC_RPATH | grep -q '@executable_path/../../Frameworks'
+
+      - name: Record production and diagnostic Mach-O UUIDs
+        run: |
+          set -euo pipefail
+          PROD="$RUNNER_TEMP/ProductionDerivedData/Build/Products/Release-iphoneos/LightDrift.app"
+          DIAG="$RUNNER_TEMP/DiagnosticDerivedData/Build/Products/Diagnostic-iphoneos/LightDrift.app"
+          {
+            echo "Production widget: $(dwarfdump --uuid "$PROD/PlugIns/LightDriftWidgetExtension.appex/LightDriftWidgetExtension")"
+            echo "Diagnostic widget: $(dwarfdump --uuid "$DIAG/PlugIns/LightDriftWidgetExtension.appex/LightDriftWidgetExtension")"
+            echo "Production framework: $(dwarfdump --uuid "$PROD/Frameworks/LightDriftShared.framework/LightDriftShared")"
+            echo "Diagnostic framework: $(dwarfdump --uuid "$DIAG/Frameworks/LightDriftShared.framework/LightDriftShared")"
+          } | tee "$RUNNER_TEMP/LightDrift-Diagnostic-UUIDs.txt"
+
+      - name: Package and verify diagnostic IPA
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/DiagnosticPayload/Payload"
+          cp -R "$RUNNER_TEMP/DiagnosticDerivedData/Build/Products/Diagnostic-iphoneos/LightDrift.app" "$RUNNER_TEMP/DiagnosticPayload/Payload/"
+          ditto -c -k --sequesterRsrc --keepParent "$RUNNER_TEMP/DiagnosticPayload/Payload" "$RUNNER_TEMP/LightDrift-Diagnostic-unsigned.ipa"
+          unzip -t "$RUNNER_TEMP/LightDrift-Diagnostic-unsigned.ipa"
+          unzip -l "$RUNNER_TEMP/LightDrift-Diagnostic-unsigned.ipa" | grep -q 'Payload/LightDrift.app/PlugIns/LightDriftWidgetExtension.appex/LightDriftWidgetExtension'
+          unzip -l "$RUNNER_TEMP/LightDrift-Diagnostic-unsigned.ipa" | grep -q 'Payload/LightDrift.app/Frameworks/LightDriftShared.framework/LightDriftShared'
+          shasum -a 256 "$RUNNER_TEMP/LightDrift-Diagnostic-unsigned.ipa" | tee "$RUNNER_TEMP/LightDrift-Diagnostic-unsigned.ipa.sha256"
+
+      - name: Upload diagnostic IPA and verification metadata
+        uses: actions/upload-artifact@v4
+        with:
+          name: LightDrift-Diagnostic-unsigned-ipa
+          path: |
+            ${{ runner.temp }}/LightDrift-Diagnostic-unsigned.ipa
+            ${{ runner.temp }}/LightDrift-Diagnostic-unsigned.ipa.sha256
+            ${{ runner.temp }}/LightDrift-Diagnostic-UUIDs.txt
+          if-no-files-found: error
