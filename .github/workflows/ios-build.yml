@@ -71,11 +71,18 @@ jobs:
           /usr/libexec/PlistBuddy -c "Print :CFBundleVersion" "$PLIST"
           /usr/libexec/PlistBuddy -c "Print :LightDriftBuildStamp" "$PLIST"
 
-      - name: Verify built local network usage description
+      - name: Verify built app bundle metadata
         run: |
-          PLIST="$RUNNER_TEMP/DerivedData/Build/Products/Release-iphoneos/LightDrift.app/Info.plist"
-          test -n "$(/usr/libexec/PlistBuddy -c 'Print :NSLocalNetworkUsageDescription' "$PLIST")"
-          /usr/libexec/PlistBuddy -c 'Print :NSLocalNetworkUsageDescription' "$PLIST"
+          APP="$RUNNER_TEMP/DerivedData/Build/Products/Release-iphoneos/LightDrift.app"
+          PLIST="$APP/Info.plist"
+          EXEC=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$PLIST" 2>/dev/null || true)
+          DESC=$(/usr/libexec/PlistBuddy -c 'Print :NSLocalNetworkUsageDescription' "$PLIST" 2>/dev/null || true)
+          echo "CFBundleExecutable = $EXEC"
+          echo "NSLocalNetworkUsageDescription = $DESC"
+          test -n "$EXEC"
+          test -n "$DESC"
+          test -f "$APP/$EXEC"
+          echo "Executable present at $APP/$EXEC"
 
       - name: Verify bundled built-in sounds (check for custom sounds if any)
         run: |
