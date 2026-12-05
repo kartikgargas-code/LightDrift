@@ -34,21 +34,6 @@ jobs:
       - name: Generate Xcode project
         run: xcodegen generate
 
-      - name: Ensure iPhone 16 simulator exists
-        run: |
-          set -e
-          if ! xcrun simctl list devices available | grep -q "iPhone 16 ("; then
-            RUNTIME_ID=$(xcrun simctl list runtimes --json | python3 -c "import json,sys; d=json.load(sys.stdin); ids=[r['identifier'] for r in d['runtimes'] if r.get('platform','iOS')=='iOS']; print(sorted(ids)[-1])")
-            if xcrun simctl list devicetypes | grep -q "com.apple.CoreSimulator.SimDeviceType.iPhone-16 "; then
-              DEVTYPE=com.apple.CoreSimulator.SimDeviceType.iPhone-16
-            else
-              DEVTYPE=$(xcrun simctl list devicetypes | grep -oE "com.apple.CoreSimulator.SimDeviceType.iPhone-1[0-9]+" | sort -V | tail -1)
-            fi
-            echo "No iPhone 16 simulator on this runner image — creating one ($DEVTYPE on $RUNTIME_ID)"
-            xcrun simctl create "iPhone 16" "$DEVTYPE" "$RUNTIME_ID"
-          fi
-          xcrun simctl list devices available
-
       - name: Build unsigned device application
         run: |
           set -o pipefail

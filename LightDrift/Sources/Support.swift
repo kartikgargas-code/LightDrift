@@ -1,0 +1,101 @@
+import Foundation
+import os
+
+enum Log {
+    private static let logger = Logger(subsystem: "com.lightdrift.app", category: "LightDrift")
+
+    static func line(_ message: String) {
+        logger.log("\(message, privacy: .public)")
+        print("LightDrift: \(message)")
+    }
+}
+
+enum SettingsStore {
+    private static let key = "lightdrift.settings.v1"
+
+    static func load() -> AppSettings {
+        guard let data = UserDefaults.standard.data(forKey: key),
+              let stored = try? JSONDecoder().decode(AppSettings.self, from: data) else {
+            return AppSettings.standard
+        }
+        return stored
+    }
+
+    static func save(_ settings: AppSettings) {
+        guard let data = try? JSONEncoder().encode(settings) else { return }
+        UserDefaults.standard.set(data, forKey: key)
+    }
+}
+
+enum NetworkInfo {
+    static func wifiIPv4() -> String? {
+        var address: String?
+        var ifaddr: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&ifaddr) == 0, let first = ifaddr else { return nil }
+        defer { freeifaddrs(ifaddr) }
+
+        var pointer: UnsafeMutablePointer<ifaddrs>? = first
+        while let interface = pointer {
+            let name = String(cString: interface.ifa_name)
+            guard let addr = interface.ifa_addr else {
+                pointer = interface.ifa_next
+                continue
+            }
+            if addr.pointee.sa_family == UInt8(AF_INET) && name.hasPrefix("en") {
+                var host = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+                let result = getnameinfo(addr, socklen_t(addr.pointee.sa_len), &host, socklen_t(host.count), nil, 0, NI_NUMERICHOST)
+                if result == 0 {
+                    let ip = String(cString: host)
+                    if !ip.hasPrefix("127.") {
+                        address = ip
+                        break
+                    }
+                }
+            }
+            pointer = interface.ifa_next
+        }
+        return address
+    }
+
+    static func subnetPrefix() -> String? {
+        guard let ip = wifiIPv4() else { return nil }
+        let parts = ip.split(separator: ".")
+        guard parts.count == 4 else { return nil }
+        return parts[0...2].joined(separator: ".")
+    }
+}
+
+enum BulbCommand {
+    static func getPilot() -> Data {
+        wrap([
+            "method": "getPilot",
+            "params": [String: Any]()
+        ])
+    }
+
+    static func setPilot(red: Int, green: Int, blue: Int, dimming: Int, on: Bool) -> Data {
+        wrap([
+            "id": 1,
+            "method": "setPilot",
+            "params": [
+                "state": on,
+                "r": red,
+                "g": green,
+                "b": blue,
+                "dimming": dimming
+            ]
+        ])
+    }
+
+    static func setPilot(_ frame: EngineFrame) -> Data {
+        setPilot(red: frame.red, green: frame.green, blue: frame.blue, dimming: frame.dimming, on: true)
+    }
+
+    static func off() -> Data {
+        setPilot(red: 0, green: 0, blue: 0, dimming: 10, on: false)
+    }
+
+    private static func wrap(_ object: [String: Any]) -> Data {
+        (try? JSONSerialization.data(withJSONObject: object)) ?? Data()
+    }
+}
