@@ -1,5 +1,42 @@
+import Combine
 import Foundation
 import os
+
+struct LogEntry: Identifiable {
+    let id = UUID()
+    let text: String
+}
+
+final class LogStore: ObservableObject {
+    static let shared = LogStore()
+    @Published private(set) var lines: [LogEntry] = []
+
+    private let formatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "HH:mm:ss.SSS"
+        return formatter
+    }()
+    private let lock = NSLock()
+
+    private init() {}
+
+    func add(_ message: String) {
+        lock.lock()
+        let stamp = formatter.string(from: Date())
+        lock.unlock()
+        let entry = LogEntry(text: "\(stamp)  \(message)")
+        DispatchQueue.main.async {
+            self.lines.append(entry)
+            if self.lines.count > 200 {
+                self.lines.removeFirst(self.lines.count - 200)
+            }
+        }
+    }
+
+    var text: String {
+        lines.map(\.text).joined(separator: "\n")
+    }
+}
 
 enum Log {
     private static let logger = Logger(subsystem: "com.lightdrift.app", category: "LightDrift")
@@ -7,6 +44,7 @@ enum Log {
     static func line(_ message: String) {
         logger.log("\(message, privacy: .public)")
         print("LightDrift: \(message)")
+        LogStore.shared.add(message)
     }
 }
 

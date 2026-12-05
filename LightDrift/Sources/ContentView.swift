@@ -19,6 +19,7 @@ struct ContentView: View {
                 sceneSection
                 bulbSection
                 backgroundSection
+                logSection
             }
             .listStyle(.insetGrouped)
             .navigationTitle("LightDrift")
@@ -236,6 +237,21 @@ struct ContentView: View {
             Text("Bulb")
         } footer: {
             Text("Your phone and the bulb must be on the same Wi-Fi.")
+        }
+    }
+
+    private var logSection: some View {
+        Section {
+            HStack {
+                Spacer()
+                NavigationLink {
+                    LogView()
+                } label: {
+                    Label("Log", systemImage: "doc.text")
+                        .font(.footnote)
+                }
+                Spacer()
+            }
         }
     }
 

@@ -1,5 +1,6 @@
 import Foundation
 import SwiftUI
+import UIKit
 
 final class AppModel: ObservableObject {
     @Published var settings: AppSettings {
@@ -22,10 +23,15 @@ final class AppModel: ObservableObject {
     private var statusProbeOutstanding = false
     private var statusProbeSentAt: Date?
     private var missedStatusReplies = 0
+    private var consecutiveStatusMisses = 0
     private var lastReplyAt = Date()
+    private var lastStatusRequestAt = Date()
+    private var connectionReady = false
     private var lastConnectedAddress = ""
     private var saveWorkItem: DispatchWorkItem?
     private var audioRunning = false
+    private var backgroundObserver: NSObjectProtocol?
+    private var foregroundObserver: NSObjectProtocol?
 
     init() {
         settings = SettingsStore.load()
@@ -35,6 +41,24 @@ final class AppModel: ObservableObject {
         }
         bulb.onFailure = { [weak self] message in
             self?.logError(message)
+        }
+        bulb.onState = { [weak self] state in
+            self?.handleConnectionState(state)
+        }
+
+        backgroundObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.didEnterBackgroundNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.appDidEnterBackground()
+        }
+        foregroundObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.willEnterForegroundNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.appWillEnterForeground()
         }
 
         connectBulb()
@@ -46,6 +70,12 @@ final class AppModel: ObservableObject {
         engineTimer?.invalidate()
         statusTimer?.invalidate()
         saveWorkItem?.cancel()
+        if let observer = backgroundObserver {
+            NotificationCenter.default.removeObserver(observer)
+        }
+        if let observer = foregroundObserver {
+            NotificationCenter.default.removeObserver(observer)
+        }
     }
 
     // MARK: - Running
@@ -64,13 +94,18 @@ final class AppModel: ObservableObject {
     }
 
     func turnOff() {
+        Log.line("Off pressed")
         guard isRunning else { return }
         isRunning = false
         sceneStart = nil
         runningSceneID = nil
+        statusProbeOutstanding = false
+        statusProbeSentAt = nil
+        missedStatusReplies = 0
+        consecutiveStatusMisses = 0
+        lastStatusRequestAt = Date()
         bulb.send(BulbCommand.off())
         updateAudio()
-        Log.line("Stopped")
         statusText = isBulbReachable ? "Bulb found" : "Bulb not answering, waiting"
     }
 
@@ -99,7 +134,7 @@ final class AppModel: ObservableObject {
         if isBulbReachable {
             tick()
         }
-        Log.line("Started \(name)")
+        Log.line("Start pressed (\(name))")
     }
 
     // MARK: - Colors
@@ -194,20 +229,26 @@ final class AppModel: ObservableObject {
         let host = settings.bulbAddress.trimmingCharacters(in: .whitespaces)
         guard !host.isEmpty else { return }
         lastConnectedAddress = settings.bulbAddress
+        Log.line("Connecting to bulb \(host)")
         isBulbReachable = false
+        connectionReady = false
         statusProbeOutstanding = false
         statusProbeSentAt = nil
         missedStatusReplies = 0
+        consecutiveStatusMisses = 0
         lastReplyAt = Date()
+        lastStatusRequestAt = Date()
         bulb.connect(to: host)
     }
 
     private func handleReply(_ data: Data) {
+        Log.line("Bulb reply received (\(data.count) bytes)")
         let missed = missedStatusReplies
         let wasReachable = isBulbReachable
         statusProbeOutstanding = false
         statusProbeSentAt = nil
         missedStatusReplies = 0
+        consecutiveStatusMisses = 0
         lastReplyAt = Date()
         isBulbReachable = true
         if !wasReachable {
@@ -248,24 +289,80 @@ final class AppModel: ObservableObject {
     private func checkBulbStatus() {
         let now = Date()
         if statusProbeOutstanding {
-            if let sent = statusProbeSentAt, now.timeIntervalSince(sent) >= 2.0 {
+            guard let sent = statusProbeSentAt else {
+                statusProbeOutstanding = false
+                return
+            }
+            if now.timeIntervalSince(sent) >= 2.0 {
                 statusProbeOutstanding = false
                 statusProbeSentAt = nil
                 missedStatusReplies += 1
+                consecutiveStatusMisses += 1
+                Log.line("Status request timed out (\(consecutiveStatusMisses) in a row, \(missedStatusReplies) since last reply)")
                 if missedStatusReplies >= 4 {
                     markBulbLost(missed: missedStatusReplies)
+                }
+                if consecutiveStatusMisses >= 2 {
+                    reconnectBulb(reason: "\(consecutiveStatusMisses) status requests got no reply")
+                    return
                 }
             } else {
                 return
             }
         }
+
         if !statusProbeOutstanding {
-            if now.timeIntervalSince(lastReplyAt) >= 3.0 {
-                statusProbeOutstanding = true
-                statusProbeSentAt = now
-                bulb.send(BulbCommand.getPilot())
+            let due: Bool
+            if isRunning {
+                due = now.timeIntervalSince(lastReplyAt) >= 3.0
+            } else {
+                due = now.timeIntervalSince(lastStatusRequestAt) >= 5.0
+            }
+            if due {
+                if !connectionReady {
+                    reconnectBulb(reason: "connection not ready")
+                } else {
+                    sendStatusRequest()
+                }
             }
         }
+    }
+
+    private func sendStatusRequest() {
+        statusProbeOutstanding = true
+        statusProbeSentAt = Date()
+        lastStatusRequestAt = Date()
+        Log.line("Status request sent")
+        bulb.send(BulbCommand.getPilot())
+    }
+
+    private func reconnectBulb(reason: String, resetMisses: Bool = false) {
+        let host = settings.bulbAddress.trimmingCharacters(in: .whitespaces)
+        guard !host.isEmpty else { return }
+        Log.line("Rebuilding bulb connection: \(reason)")
+        connectionReady = false
+        statusProbeOutstanding = false
+        statusProbeSentAt = nil
+        consecutiveStatusMisses = 0
+        if resetMisses {
+            missedStatusReplies = 0
+        }
+        lastReplyAt = Date()
+        lastStatusRequestAt = Date()
+        bulb.connect(to: host)
+    }
+
+    private func handleConnectionState(_ state: String) {
+        connectionReady = state == "ready"
+    }
+
+    private func appDidEnterBackground() {
+        Log.line("App went to background (silent audio \(audioRunning ? "running" : "stopped"))")
+    }
+
+    private func appWillEnterForeground() {
+        Log.line("App came back to foreground (silent audio \(audioRunning ? "running" : "stopped"))")
+        reconnectBulb(reason: "app returned to foreground", resetMisses: true)
     }
 
     private func startTimers() {
@@ -305,10 +402,12 @@ final class AppModel: ObservableObject {
             if !audioRunning {
                 BackgroundAudio.shared.start()
                 audioRunning = true
+                Log.line("Silent audio running")
             }
         } else if audioRunning {
             BackgroundAudio.shared.stop()
             audioRunning = false
+            Log.line("Silent audio stopped")
         }
     }
 
