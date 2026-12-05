@@ -35,10 +35,11 @@ enum NetworkInfo {
         defer { freeifaddrs(ifaddr) }
 
         var pointer: UnsafeMutablePointer<ifaddrs>? = first
-        while let interface = pointer {
-            let name = String(cString: interface.ifa_name)
-            guard let addr = interface.ifa_addr else {
-                pointer = interface.ifa_next
+        while let current = pointer {
+            let entry = current.pointee
+            let name = String(cString: entry.ifa_name)
+            guard let addr = entry.ifa_addr else {
+                pointer = entry.ifa_next
                 continue
             }
             if addr.pointee.sa_family == UInt8(AF_INET) && name.hasPrefix("en") {
@@ -52,7 +53,7 @@ enum NetworkInfo {
                     }
                 }
             }
-            pointer = interface.ifa_next
+            pointer = entry.ifa_next
         }
         return address
     }
