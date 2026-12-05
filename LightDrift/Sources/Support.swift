@@ -48,6 +48,26 @@ enum Log {
     }
 }
 
+enum BuildInfo {
+    static var label: String {
+        let bundle = Bundle.main
+        let build = (bundle.object(forInfoDictionaryKey: "CFBundleVersion") as? String) ?? ""
+        let stamp = (bundle.object(forInfoDictionaryKey: "LightDriftBuildStamp") as? String) ?? ""
+        let shortStamp = String(stamp.prefix(7))
+
+        if build.isEmpty && shortStamp.isEmpty {
+            return "Build unknown"
+        }
+        if shortStamp.isEmpty {
+            return "Build \(build)"
+        }
+        if build.isEmpty {
+            return "Build \(shortStamp)"
+        }
+        return "Build \(build) (\(shortStamp))"
+    }
+}
+
 enum SettingsStore {
     private static let key = "lightdrift.settings.v1"
 

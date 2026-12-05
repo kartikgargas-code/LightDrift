@@ -10,6 +10,7 @@ struct ContentView: View {
     var body: some View {
         NavigationStack {
             List {
+                buildLine
                 statusSection
                 powerSection
                 brightnessSection
@@ -41,6 +42,20 @@ struct ContentView: View {
                     newSceneName = ""
                 }
             }
+        }
+    }
+
+    private var buildLine: some View {
+        Section {
+            HStack {
+                Spacer()
+                Text(BuildInfo.label)
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+                Spacer()
+            }
+            .listRowSeparator(.hidden)
+            .listRowBackground(Color.clear)
         }
     }
 
