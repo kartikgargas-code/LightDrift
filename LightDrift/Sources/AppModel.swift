@@ -16,10 +16,13 @@ final class AppModel: ObservableObject {
     private let bulb = BulbLink()
     private let finder = BulbFinder()
     private var engineTimer: Timer?
-    private var heartbeatTimer: Timer?
+    private var statusTimer: Timer?
     private var sceneStart: Date?
     private var runningName = "My colors"
     private var statusProbeOutstanding = false
+    private var statusProbeSentAt: Date?
+    private var missedStatusReplies = 0
+    private var lastReplyAt = Date()
     private var lastConnectedAddress = ""
     private var saveWorkItem: DispatchWorkItem?
     private var audioRunning = false
@@ -41,7 +44,7 @@ final class AppModel: ObservableObject {
 
     deinit {
         engineTimer?.invalidate()
-        heartbeatTimer?.invalidate()
+        statusTimer?.invalidate()
         saveWorkItem?.cancel()
     }
 
@@ -193,14 +196,22 @@ final class AppModel: ObservableObject {
         lastConnectedAddress = settings.bulbAddress
         isBulbReachable = false
         statusProbeOutstanding = false
+        statusProbeSentAt = nil
+        missedStatusReplies = 0
+        lastReplyAt = Date()
         bulb.connect(to: host)
     }
 
     private func handleReply(_ data: Data) {
+        let missed = missedStatusReplies
+        let wasReachable = isBulbReachable
         statusProbeOutstanding = false
-        if !isBulbReachable {
-            isBulbReachable = true
-            Log.line("Bulb back")
+        statusProbeSentAt = nil
+        missedStatusReplies = 0
+        lastReplyAt = Date()
+        isBulbReachable = true
+        if !wasReachable {
+            Log.line("Bulb back after \(missed) missed replies")
             if isRunning {
                 sceneStart = Date()
                 statusText = "Running: \(runningName)"
@@ -212,9 +223,10 @@ final class AppModel: ObservableObject {
         }
     }
 
-    private func markBulbLost() {
+    private func markBulbLost(missed: Int) {
+        guard isBulbReachable else { return }
         isBulbReachable = false
-        Log.line("Bulb lost")
+        Log.line("Bulb lost after \(missed) missed replies")
         statusText = "Bulb not answering, waiting"
     }
 
@@ -233,31 +245,41 @@ final class AppModel: ObservableObject {
         bulb.send(BulbCommand.setPilot(frame))
     }
 
-    private func heartbeat() {
-        if isBulbReachable {
-            if statusProbeOutstanding {
-                markBulbLost()
+    private func checkBulbStatus() {
+        let now = Date()
+        if statusProbeOutstanding {
+            if let sent = statusProbeSentAt, now.timeIntervalSince(sent) >= 2.0 {
+                statusProbeOutstanding = false
+                statusProbeSentAt = nil
+                missedStatusReplies += 1
+                if missedStatusReplies >= 4 {
+                    markBulbLost(missed: missedStatusReplies)
+                }
+            } else {
+                return
             }
-            statusProbeOutstanding = true
-            bulb.send(BulbCommand.getPilot())
-        } else {
-            bulb.send(BulbCommand.getPilot())
-            statusText = "Bulb not answering, waiting"
+        }
+        if !statusProbeOutstanding {
+            if now.timeIntervalSince(lastReplyAt) >= 3.0 {
+                statusProbeOutstanding = true
+                statusProbeSentAt = now
+                bulb.send(BulbCommand.getPilot())
+            }
         }
     }
 
     private func startTimers() {
-        let engine = Timer(timeInterval: 0.2, repeats: true) { [weak self] _ in
+        let engine = Timer(timeInterval: 0.25, repeats: true) { [weak self] _ in
             self?.tick()
         }
         RunLoop.main.add(engine, forMode: .common)
         engineTimer = engine
 
-        let beat = Timer(timeInterval: 3.0, repeats: true) { [weak self] _ in
-            self?.heartbeat()
+        let status = Timer(timeInterval: 0.5, repeats: true) { [weak self] _ in
+            self?.checkBulbStatus()
         }
-        RunLoop.main.add(beat, forMode: .common)
-        heartbeatTimer = beat
+        RunLoop.main.add(status, forMode: .common)
+        statusTimer = status
     }
 
     private func startAutoScene() {
