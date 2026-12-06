@@ -11,12 +11,16 @@ struct ContentView: View {
             List {
                 buildLine
                 statusSection
+                modeSection
                 powerSection
+                if model.settings.mode == .oneColor { oneColorSection }
                 brightnessSection
-                speedSection
-                styleSection
-                colorSection
-                sceneSection
+                if model.settings.mode == .scene {
+                    speedSection
+                    styleSection
+                    colorSection
+                    sceneSection
+                }
                 bulbSection
                 backgroundSection
                 logSection
@@ -69,28 +73,42 @@ struct ContentView: View {
         }
     }
 
-    private var powerSection: some View {
-        Section {
-            Button {
-                model.togglePower()
-            } label: {
-                HStack(spacing: 14) {
-                    Spacer()
-                    Image(systemName: model.isRunning ? "power.circle.fill" : "power.circle")
-                        .font(.system(size: 52))
-                    Text(model.isRunning ? "On" : "Off")
-                        .font(.title.bold())
-                    Spacer()
-                }
-                .padding(.vertical, 8)
+    private var modeSection: some View {
+        Section("Mode") {
+            Picker("Mode", selection: Binding(
+                get: { model.settings.mode },
+                set: { model.setMode($0) }
+            )) {
+                ForEach(ControlMode.allCases) { mode in Text(mode.label).tag(mode) }
             }
-            .disabled(model.settings.colors.isEmpty)
+            .pickerStyle(.segmented)
+        }
+    }
 
-            if model.settings.colors.isEmpty {
-                Text("Add at least one color before turning the bulb on.")
-                    .font(.footnote)
-                    .foregroundColor(.secondary)
+    private var powerSection: some View {
+        Section("Control") {
+            HStack {
+                Button("All on") { model.allOn() }
+                    .buttonStyle(.borderedProminent)
+                Spacer()
+                Button("All off", role: .destructive) { model.turnOff(source: "All off") }
+                    .buttonStyle(.bordered)
             }
+            if model.settings.mode == .scene {
+                HStack {
+                    Button("Start") { model.turnOn() }
+                        .disabled(model.settings.colors.isEmpty)
+                    Spacer()
+                    Button("Stop") { model.stopMainScene() }
+                        .disabled(!model.canStopScene)
+                }
+            }
+        }
+    }
+
+    private var oneColorSection: some View {
+        Section("One color") {
+            ColorPicker("Color", selection: model.mainColorBinding, supportsOpacity: false)
         }
     }
 
@@ -289,16 +307,10 @@ struct ContentView: View {
                 )
             )
 
-            Button(role: .destructive) {
-                model.turnOff(source: "Stop")
-            } label: {
-                Text("Stop")
-            }
-            .disabled(!model.isRunning)
         } header: {
             Text("Background")
         } footer: {
-            Text("With the first switch on, the colors keep changing after you lock the phone. Resume last scene brings your scene back by itself after a bulb is switched off and on at the wall. Tap Stop to shut the bulbs off.")
+            Text("Scenes can keep changing after you lock the phone. Resume last scene brings a scene back after a bulb is switched off and on at the wall.")
         }
     }
 }

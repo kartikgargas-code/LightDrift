@@ -20,6 +20,7 @@ final class AppModel: ObservableObject {
     private let yeelightFinder = YeelightFinder()
     private var sceneStart: Date?
     private var runningName = "My colors"
+    private var manuallyRunningBulbs = Set<UUID>()
     private var saveWorkItem: DispatchWorkItem?
     private var audioRunning = false
     private var keeperTimer: Timer?
@@ -36,6 +37,7 @@ final class AppModel: ObservableObject {
         if isRunning {
             return "Running: \(runningName)"
         }
+        if settings.mode == .oneColor { return "One color" }
         return answeringCount > 0 ? "Bulb found" : "Bulb not answering, waiting"
     }
 
@@ -48,6 +50,7 @@ final class AppModel: ObservableObject {
     }
 
     var scenesAreRunning: Bool { isRunning }
+    var canStopScene: Bool { isRunning || !manuallyRunningBulbs.isEmpty }
 
     private var answeringCount: Int {
         sessions.filter { $0.isReachable }.count
@@ -94,9 +97,26 @@ final class AppModel: ObservableObject {
     func turnOff(source: String = "Off") {
         Log.line("\(source) pressed")
         stopScene()
+        manuallyRunningBulbs.removeAll()
         settings.runIntent = .stoppedByMe
+        for index in settings.bulbs.indices { settings.bulbs[index].isHeldOff = true }
         sessions.forEach { $0.powerOff() }
         updateAudio()
+    }
+
+    func stopMainScene() {
+        Log.line("Stop pressed")
+        stopScene()
+        manuallyRunningBulbs.removeAll()
+        settings.runIntent = .stoppedByMe
+        for index in settings.bulbs.indices where settings.bulbs[index].followsMain {
+            settings.bulbs[index].isHeldOff = true
+        }
+        sessions.forEach { session in
+            if settings.bulbs.first(where: { $0.id == session.id })?.followsMain == true {
+                session.powerOff()
+            }
+        }
     }
 
     private func stopScene() {
@@ -111,6 +131,7 @@ final class AppModel: ObservableObject {
 
     func runScene(_ scene: LightScene) {
         stopScene()
+        settings.mode = .scene
         settings.colors = scene.colors
         settings.style = scene.style
         settings.speed = scene.speed
@@ -131,18 +152,20 @@ final class AppModel: ObservableObject {
         stopScene()
         runningSceneID = requestedSceneID
         runningName = name
+        manuallyRunningBulbs.removeAll()
         isRunning = true
         sceneStart = Date()
         settings.runIntent = .runningScene
         settings.lastSceneName = name
         settings.lastSceneID = runningSceneID
         updateAudio()
+        for index in settings.bulbs.indices where settings.bulbs[index].followsMain {
+            settings.bulbs[index].isHeldOff = false
+        }
         sessions.forEach { session in
-            session.freshConnection(reason: "Start pressed")
-            if settings.bulbs.first(where: { $0.id == session.id })?.isInScene == true {
+            if settings.bulbs.first(where: { $0.id == session.id })?.followsMain == true {
+                session.freshConnection(reason: "Start pressed")
                 session.powerOn()
-            } else {
-                session.releaseHold()
             }
         }
         syncSceneToSessions()
@@ -150,6 +173,7 @@ final class AppModel: ObservableObject {
     }
 
     private func startOnLaunch() {
+        guard settings.mode == .scene else { return }
         if let id = settings.autoStartSceneID,
            let scene = settings.scenes.first(where: { $0.id == id }) {
             runScene(scene)
@@ -170,6 +194,94 @@ final class AppModel: ObservableObject {
         let name = settings.lastSceneName.isEmpty ? "My colors" : settings.lastSceneName
         Log.line("Resuming scene \(name)")
         beginRunning(name: name)
+    }
+
+    func setMode(_ mode: ControlMode) {
+        if mode == .oneColor {
+            stopScene()
+            manuallyRunningBulbs.removeAll()
+            settings.runIntent = .stoppedByMe
+        }
+        settings.mode = mode
+        if mode == .oneColor {
+            sessions.forEach { session in
+                if let bulb = settings.bulbs.first(where: { $0.id == session.id }), bulb.followsMain && !bulb.isHeldOff {
+                    session.powerOn()
+                }
+            }
+        }
+        Log.line("Main control: \(mode.label)")
+    }
+
+    func allOn() {
+        Log.line("All on pressed")
+        for index in settings.bulbs.indices { settings.bulbs[index].isHeldOff = false }
+        if settings.mode == .scene {
+            sessions.forEach { session in
+                if settings.bulbs.first(where: { $0.id == session.id })?.followsMain == false {
+                    session.powerOn()
+                }
+            }
+            if settings.colors.isEmpty {
+                sessions.forEach { session in
+                    if settings.bulbs.first(where: { $0.id == session.id })?.followsMain == true {
+                        session.powerOn()
+                    }
+                }
+            } else {
+                turnOn()
+            }
+        } else {
+            sessions.forEach { $0.powerOn() }
+            syncSceneToSessions()
+        }
+    }
+
+    func setBulbPower(_ id: UUID, on: Bool) {
+        guard let index = settings.bulbs.firstIndex(where: { $0.id == id }) else { return }
+        let name = settings.bulbs[index].name
+        Log.line("\(name): \(on ? "On" : "Off") pressed")
+        settings.bulbs[index].isHeldOff = !on
+        if on {
+            if settings.mode == .scene && settings.bulbs[index].followsMain && !isRunning {
+                manuallyRunningBulbs.insert(id)
+            }
+            session(for: id)?.powerOn()
+        } else {
+            manuallyRunningBulbs.remove(id)
+            session(for: id)?.powerOff()
+        }
+        syncSceneToSessions()
+    }
+
+    func setFollowsMain(_ id: UUID, _ follows: Bool) {
+        guard let index = settings.bulbs.firstIndex(where: { $0.id == id }) else { return }
+        settings.bulbs[index].followsMain = follows
+        Log.line("\(settings.bulbs[index].name): follows \(follows ? "Main control" : "Own color")")
+    }
+
+    var mainColorBinding: Binding<Color> {
+        Binding(get: { self.settings.mainColor.color }, set: { self.settings.mainColor.update(from: $0) })
+    }
+
+    func ownColorBinding(for id: UUID) -> Binding<Color> {
+        Binding(
+            get: { self.settings.bulbs.first(where: { $0.id == id })?.ownColor.color ?? .white },
+            set: { color in
+                guard let index = self.settings.bulbs.firstIndex(where: { $0.id == id }) else { return }
+                self.settings.bulbs[index].ownColor.update(from: color)
+            }
+        )
+    }
+
+    func ownBrightnessBinding(for id: UUID) -> Binding<Double> {
+        Binding(
+            get: { self.settings.bulbs.first(where: { $0.id == id })?.ownBrightness ?? 100 },
+            set: { value in
+                guard let index = self.settings.bulbs.firstIndex(where: { $0.id == id }) else { return }
+                self.settings.bulbs[index].ownBrightness = value
+            }
+        )
     }
 
     // MARK: - Colors
@@ -362,13 +474,16 @@ final class AppModel: ObservableObject {
 
     private func syncSceneToSessions() {
         for session in sessions {
-            let enabled = settings.bulbs.first(where: { $0.id == session.id })?.isInScene ?? false
+            guard let bulb = settings.bulbs.first(where: { $0.id == session.id }) else { continue }
+            let solid = !bulb.followsMain || settings.mode == .oneColor
+            let active = solid || isRunning || manuallyRunningBulbs.contains(session.id)
             session.setScene(
-                active: isRunning && enabled,
-                colors: settings.colors,
-                style: settings.style,
-                speed: settings.speed,
-                brightness: settings.brightness
+                active: active,
+                colors: bulb.followsMain ? (settings.mode == .scene ? settings.colors : [settings.mainColor]) : [bulb.ownColor],
+                style: solid ? .jump : settings.style,
+                speed: solid ? 60 : settings.speed,
+                brightness: bulb.followsMain ? settings.brightness : bulb.ownBrightness,
+                solid: solid
             )
         }
     }
@@ -385,7 +500,7 @@ final class AppModel: ObservableObject {
 
     private func bulbCameBack(_ session: BulbSession) {
         if isRunning {
-            let enabled = settings.bulbs.first(where: { $0.id == session.id })?.isInScene ?? false
+            let enabled = settings.bulbs.first(where: { $0.id == session.id })?.followsMain ?? false
             if enabled {
                 Log.line("\(session.displayName): scene restarted")
             }

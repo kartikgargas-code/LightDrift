@@ -108,6 +108,10 @@ struct BulbDevice: Codable, Identifiable, Equatable {
     var kind: BulbKind
     var isInScene: Bool
     var mac: String?
+    var followsMain = true
+    var ownColor = BulbColor(red: 255, green: 214, blue: 170)
+    var ownBrightness: Double = 100
+    var isHeldOff = false
 
     init(id: UUID = UUID(), name: String, address: String, kind: BulbKind, isInScene: Bool = true, mac: String? = nil) {
         self.id = id
@@ -117,6 +121,31 @@ struct BulbDevice: Codable, Identifiable, Equatable {
         self.isInScene = isInScene
         self.mac = mac
     }
+
+    enum CodingKeys: String, CodingKey {
+        case id, name, address, kind, isInScene, mac, followsMain, ownColor, ownBrightness, isHeldOff
+    }
+
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        id = try values.decode(UUID.self, forKey: .id)
+        name = try values.decode(String.self, forKey: .name)
+        address = try values.decode(String.self, forKey: .address)
+        kind = try values.decode(BulbKind.self, forKey: .kind)
+        isInScene = try values.decodeIfPresent(Bool.self, forKey: .isInScene) ?? true
+        mac = try values.decodeIfPresent(String.self, forKey: .mac)
+        followsMain = try values.decodeIfPresent(Bool.self, forKey: .followsMain) ?? isInScene
+        ownColor = try values.decodeIfPresent(BulbColor.self, forKey: .ownColor) ?? BulbColor(red: 255, green: 214, blue: 170)
+        ownBrightness = try values.decodeIfPresent(Double.self, forKey: .ownBrightness) ?? 100
+        isHeldOff = try values.decodeIfPresent(Bool.self, forKey: .isHeldOff) ?? false
+    }
+}
+
+enum ControlMode: String, Codable, CaseIterable, Identifiable {
+    case scene
+    case oneColor
+    var id: String { rawValue }
+    var label: String { self == .scene ? "Scene" : "One color" }
 }
 
 enum RunIntent: String, Codable {
@@ -144,6 +173,8 @@ struct LightScene: Codable, Identifiable, Equatable {
 
 struct AppSettings: Codable {
     var bulbs: [BulbDevice]
+    var mode: ControlMode = .scene
+    var mainColor: BulbColor = BulbColor(red: 255, green: 214, blue: 170)
     var brightness: Double
     var speed: Double
     var style: ColorStyle
@@ -158,6 +189,8 @@ struct AppSettings: Codable {
 
     enum CodingKeys: String, CodingKey {
         case bulbs
+        case mode
+        case mainColor
         case brightness
         case speed
         case style
@@ -196,6 +229,8 @@ struct AppSettings: Codable {
         let fallback = AppSettings.standard
         let legacyAddress = try legacy.decodeIfPresent(String.self, forKey: .bulbAddress) ?? "192.168.1.3"
         bulbs = try container.decodeIfPresent([BulbDevice].self, forKey: .bulbs) ?? [BulbDevice(name: "WiZ bulb", address: legacyAddress, kind: .wiz)]
+        mode = try container.decodeIfPresent(ControlMode.self, forKey: .mode) ?? .scene
+        mainColor = try container.decodeIfPresent(BulbColor.self, forKey: .mainColor) ?? fallback.mainColor
         brightness = try container.decodeIfPresent(Double.self, forKey: .brightness) ?? fallback.brightness
         speed = try container.decodeIfPresent(Double.self, forKey: .speed) ?? fallback.speed
         style = try container.decodeIfPresent(ColorStyle.self, forKey: .style) ?? fallback.style

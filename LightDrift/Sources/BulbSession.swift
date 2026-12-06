@@ -32,9 +32,12 @@ final class BulbSession: ObservableObject, Identifiable {
     private var style: ColorStyle = .fade
     private var speed: Double = 10
     private var brightness: Double = 100
+    private var solid = false
+    private var solidSent = false
     private var lastYeelightIndex = -1
     private var lastYeelightBrightness = -1
     private var lastYeelightPulseAt = Date.distantPast
+    private var lastYeelightChangeAt = Date.distantPast
     private var recentCommands: [Date] = []
     private var isStopped = false
     private var heldOff = false
@@ -53,6 +56,7 @@ final class BulbSession: ObservableObject, Identifiable {
     init(device: BulbDevice) {
         self.id = device.id
         self.device = device
+        self.heldOff = device.isHeldOff
         if device.kind == .wiz {
             self.wiz = BulbLink(name: device.name)
             self.yeelight = nil
@@ -104,13 +108,14 @@ final class BulbSession: ObservableObject, Identifiable {
             merged.mac = device.mac
         }
         device = merged
+        heldOff = merged.isHeldOff
         if incoming != current {
             log("address changed to \(incoming)")
             connectFresh(reason: "bulb address changed")
         }
     }
 
-    func setScene(active: Bool, colors: [BulbColor], style: ColorStyle, speed: Double, brightness: Double) {
+    func setScene(active: Bool, colors: [BulbColor], style: ColorStyle, speed: Double, brightness: Double, solid: Bool = false) {
         if active && heldOff && !holdReported {
             commandSkipped("color", reason: "bulb held off")
             holdReported = true
@@ -120,15 +125,20 @@ final class BulbSession: ObservableObject, Identifiable {
             if sceneRunning {
                 sceneRunning = false
                 sceneStart = nil
+                solidSent = false
             }
             return
         }
         self.colors = colors
+        if self.brightness != brightness || self.solid != solid { solidSent = false }
         self.brightness = brightness
+        self.solid = solid
         let signature = colors.map { "\($0.redByte)-\($0.greenByte)-\($0.blueByte)" }.joined(separator: ",")
             + "|" + style.rawValue
             + "|" + String(speed)
         if signature != paletteSignature {
+            solidSent = false
+            lastColorLogAt = .distantPast
             paletteSignature = signature
             self.style = style
             self.speed = speed
@@ -139,6 +149,8 @@ final class BulbSession: ObservableObject, Identifiable {
         }
         if !sceneRunning {
             sceneStart = Date()
+            solidSent = false
+            lastColorLogAt = .distantPast
             lastYeelightIndex = -1
             lastYeelightBrightness = -1
         }
@@ -154,6 +166,7 @@ final class BulbSession: ObservableObject, Identifiable {
         holdReported = false
         sceneRunning = false
         sceneStart = nil
+        solidSent = false
         if device.kind == .wiz {
             wiz?.send(BulbCommand.off(), label: "off")
         } else {
@@ -379,6 +392,8 @@ final class BulbSession: ObservableObject, Identifiable {
     private func connectFresh(reason: String) {
         connectionReady = false
         connectionWaitReported = false
+        solidSent = false
+        lastColorLogAt = .distantPast
         probeOutstanding = false
         probeSentAt = nil
         consecutiveMisses = 0
@@ -396,6 +411,7 @@ final class BulbSession: ObservableObject, Identifiable {
 
     private func tickWiz(now: Date) {
         guard !heldOff else { return }
+        guard !solid || !solidSent else { return }
         guard canDriveScene() else { return }
         guard let start = sceneStart else { return }
         let elapsed = now.timeIntervalSince(start)
@@ -410,12 +426,14 @@ final class BulbSession: ObservableObject, Identifiable {
         let label = now.timeIntervalSince(lastColorLogAt) >= 2 ? color : "scene update"
         if label != "scene update" { lastColorLogAt = now }
         wiz?.send(BulbCommand.setPilot(frame), label: label)
+        if solid { solidSent = true }
     }
 
     private func tickYeelight(now: Date) {
         guard !heldOff else { return }
         guard canDriveScene() else { return }
         guard let start = sceneStart, !colors.isEmpty else { return }
+        guard now.timeIntervalSince(lastYeelightChangeAt) >= 1.5 else { return }
         let elapsed = now.timeIntervalSince(start)
         let secondsPerColor = max(2, min(60, speed))
         let position = elapsed / secondsPerColor
@@ -426,30 +444,29 @@ final class BulbSession: ObservableObject, Identifiable {
             guard now.timeIntervalSince(lastYeelightPulseAt) >= 1.5 else { return }
             lastYeelightPulseAt = now
             if index != lastYeelightIndex {
-                lastYeelightIndex = index
-                sendYeelightColor(colors[index])
+                if sendYeelightColor(colors[index]) { lastYeelightIndex = index }
+                return
             }
             let factor = 0.15 + 0.85 * sin(Double.pi * progress)
             let dim = max(10, min(100, Int((brightness * factor).rounded())))
             guard dim != lastYeelightBrightness else { return }
-            lastYeelightBrightness = dim
-            sendYeelightBrightness(dim)
+            if sendYeelightBrightness(dim) { lastYeelightBrightness = dim }
             return
         }
 
-        guard index != lastYeelightIndex else { return }
-        lastYeelightIndex = index
-        sendYeelightColor(colors[index])
+        if index != lastYeelightIndex {
+            if sendYeelightColor(colors[index]) { lastYeelightIndex = index }
+            return
+        }
 
         let wanted = Int(max(10, min(100, brightness)).rounded())
         if wanted != lastYeelightBrightness {
-            lastYeelightBrightness = wanted
-            sendYeelightBrightness(wanted)
+            if sendYeelightBrightness(wanted) { lastYeelightBrightness = wanted }
         }
     }
 
-    private func sendYeelightColor(_ color: BulbColor) {
-        guard canSendColor() else { commandSkipped("color", reason: "Yeelight command limit"); return }
+    private func sendYeelightColor(_ color: BulbColor) -> Bool {
+        guard canSendColor() else { commandSkipped("color", reason: "Yeelight command limit"); return false }
         let value = color.redByte * 65536 + color.greenByte * 256 + color.blueByte
         let milliseconds = max(500, Int(max(2, min(60, speed)) * 1000))
         let effect = style == .fade ? "smooth" : "sudden"
@@ -458,14 +475,18 @@ final class BulbSession: ObservableObject, Identifiable {
             "method": "set_rgb",
             "params": [value, effect, duration]
         ], label: "color \(color.redByte),\(color.greenByte),\(color.blueByte)")
+        lastYeelightChangeAt = Date()
+        return true
     }
 
-    private func sendYeelightBrightness(_ dim: Int) {
-        guard canSendColor() else { commandSkipped("brightness", reason: "Yeelight command limit"); return }
+    private func sendYeelightBrightness(_ dim: Int) -> Bool {
+        guard canSendColor() else { commandSkipped("brightness", reason: "Yeelight command limit"); return false }
         sendYeelight([
             "method": "set_bright",
             "params": [max(1, min(100, dim)), "smooth", 500]
         ], label: "brightness \(dim)")
+        lastYeelightChangeAt = Date()
+        return true
     }
 
     private func canSendColor() -> Bool {

@@ -5,33 +5,59 @@ struct BulbRow: View {
     let bulb: BulbDevice
 
     var body: some View {
-        HStack(spacing: 12) {
-            Toggle(
-                "",
-                isOn: Binding(
-                    get: { bulb.isInScene },
-                    set: { model.setInScene(bulb.id, $0) }
-                )
-            )
-            .labelsHidden()
+        VStack(alignment: .leading, spacing: 10) {
+            heading
+            powerButtons
+            followPicker
+            if !bulb.followsMain { ownColorControls }
+        }
+        .padding(.vertical, 4)
+    }
 
-            VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 6) {
-                    Text(bulb.name)
-                        .foregroundColor(.primary)
-                    Text(bulb.kind.label)
-                        .font(.caption2)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(Capsule().fill(Color.secondary.opacity(0.18)))
-                        .foregroundColor(.secondary)
-                }
-                Text("\(bulb.address) · \(statusText)")
-                    .font(.caption)
+    private var heading: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 6) {
+                Text(bulb.name).font(.headline)
+                Text(bulb.kind.label)
+                    .font(.caption2)
                     .foregroundColor(.secondary)
             }
+            Text("\(bulb.address) · \(bulb.isHeldOff ? "Off" : statusText)")
+                .font(.caption)
+                .foregroundColor(bulb.isHeldOff ? .orange : .secondary)
+        }
+    }
 
-            Spacer()
+    private var powerButtons: some View {
+        HStack {
+            Button("On") { model.setBulbPower(bulb.id, on: true) }
+                .buttonStyle(.bordered)
+            Button("Off") { model.setBulbPower(bulb.id, on: false) }
+                .buttonStyle(.bordered)
+        }
+    }
+
+    private var followPicker: some View {
+        Picker("Follows", selection: Binding(
+            get: { bulb.followsMain },
+            set: { model.setFollowsMain(bulb.id, $0) }
+        )) {
+            Text("Main control").tag(true)
+            Text("Own color").tag(false)
+        }
+        .pickerStyle(.menu)
+    }
+
+    private var ownColorControls: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            ColorPicker("Own color", selection: model.ownColorBinding(for: bulb.id), supportsOpacity: false)
+            HStack {
+                Text("Brightness")
+                Spacer()
+                Text("\(Int(bulb.ownBrightness))%")
+                    .foregroundColor(.secondary)
+            }
+            Slider(value: model.ownBrightnessBinding(for: bulb.id), in: 10...100, step: 1)
         }
     }
 
