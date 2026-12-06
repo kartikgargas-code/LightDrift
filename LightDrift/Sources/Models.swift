@@ -157,7 +157,6 @@ struct AppSettings: Codable {
     var resumeLastScene: Bool
 
     enum CodingKeys: String, CodingKey {
-        case bulbAddress
         case bulbs
         case brightness
         case speed
@@ -187,10 +186,15 @@ struct AppSettings: Codable {
         self.resumeLastScene = resumeLastScene
     }
 
+    private enum LegacyKeys: String, CodingKey {
+        case bulbAddress
+    }
+
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
+        let legacy = try decoder.container(keyedBy: LegacyKeys.self)
         let fallback = AppSettings.standard
-        let legacyAddress = try container.decodeIfPresent(String.self, forKey: .bulbAddress) ?? "192.168.1.3"
+        let legacyAddress = try legacy.decodeIfPresent(String.self, forKey: .bulbAddress) ?? "192.168.1.3"
         bulbs = try container.decodeIfPresent([BulbDevice].self, forKey: .bulbs) ?? [BulbDevice(name: "WiZ bulb", address: legacyAddress, kind: .wiz)]
         brightness = try container.decodeIfPresent(Double.self, forKey: .brightness) ?? fallback.brightness
         speed = try container.decodeIfPresent(Double.self, forKey: .speed) ?? fallback.speed
