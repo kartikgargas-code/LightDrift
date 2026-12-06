@@ -5,8 +5,22 @@ final class BackgroundAudio {
     static let shared = BackgroundAudio()
 
     private var player: AVAudioPlayer?
+    private var interruptionObserver: NSObjectProtocol?
+    var onInterruption: ((Bool) -> Void)?
 
-    func start() {
+    private init() {
+        interruptionObserver = NotificationCenter.default.addObserver(
+            forName: AVAudioSession.interruptionNotification,
+            object: AVAudioSession.sharedInstance(),
+            queue: .main
+        ) { [weak self] notification in
+            guard let value = notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? NSNumber,
+                  let type = AVAudioSession.InterruptionType(rawValue: value.uintValue) else { return }
+            self?.onInterruption?(type == .began)
+        }
+    }
+
+    @discardableResult func start() -> Bool {
         do {
             let session = AVAudioSession.sharedInstance()
             try session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
@@ -21,8 +35,10 @@ final class BackgroundAudio {
                 player = created
             }
             player?.play()
+            return player?.isPlaying == true
         } catch {
             Log.line("error starting background audio: \(error.localizedDescription)")
+            return false
         }
     }
 

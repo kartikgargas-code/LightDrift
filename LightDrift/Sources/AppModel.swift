@@ -19,10 +19,12 @@ final class AppModel: ObservableObject {
     private let macFinder = BulbFinder()
     private let yeelightFinder = YeelightFinder()
     private var sceneStart: Date?
+    private var driverClockStart = Date()
     private var runningName = "My colors"
     private var manuallyRunningBulbs = Set<UUID>()
     private var saveWorkItem: DispatchWorkItem?
     private var audioRunning = false
+    private var audioInterrupted = false
     private var keeperTimer: Timer?
     private var macScanInProgress = false
     private var lastMacScanAt: [UUID: Date] = [:]
@@ -58,10 +60,14 @@ final class AppModel: ObservableObject {
 
     init() {
         settings = SettingsStore.load()
+        BackgroundAudio.shared.onInterruption = { [weak self] began in
+            self?.audioInterruption(began: began)
+        }
         observeLifecycle()
         syncSessions()
         startKeeper()
         startOnLaunch()
+        updateAudio(reason: "app started")
     }
 
     deinit {
@@ -155,6 +161,7 @@ final class AppModel: ObservableObject {
         manuallyRunningBulbs.removeAll()
         isRunning = true
         sceneStart = Date()
+        driverClockStart = sceneStart ?? Date()
         settings.runIntent = .runningScene
         settings.lastSceneName = name
         settings.lastSceneID = runningSceneID
@@ -201,6 +208,7 @@ final class AppModel: ObservableObject {
             stopScene()
             manuallyRunningBulbs.removeAll()
             settings.runIntent = .stoppedByMe
+            driverClockStart = Date()
         }
         settings.mode = mode
         if mode == .oneColor {
@@ -244,6 +252,7 @@ final class AppModel: ObservableObject {
         settings.bulbs[index].isHeldOff = !on
         if on {
             if settings.mode == .scene && settings.bulbs[index].followsMain && !isRunning {
+                driverClockStart = Date()
                 manuallyRunningBulbs.insert(id)
             }
             session(for: id)?.powerOn()
@@ -252,6 +261,7 @@ final class AppModel: ObservableObject {
             session(for: id)?.powerOff()
         }
         syncSceneToSessions()
+        updateAudio(reason: "bulb power changed")
     }
 
     func setFollowsMain(_ id: UUID, _ follows: Bool) {
@@ -483,7 +493,8 @@ final class AppModel: ObservableObject {
                 style: solid ? .jump : settings.style,
                 speed: solid ? 60 : settings.speed,
                 brightness: bulb.followsMain ? settings.brightness : bulb.ownBrightness,
-                solid: solid
+                solid: solid,
+                clockStart: driverClockStart
             )
         }
     }
@@ -578,10 +589,12 @@ final class AppModel: ObservableObject {
     }
 
     private func appDidEnterBackground() {
+        updateAudio(reason: "app went to background")
         Log.line("App went to background (silent audio \(audioRunning ? "running" : "stopped"))")
     }
 
     private func appWillEnterForeground() {
+        updateAudio(reason: "app returned to foreground")
         Log.line("App came back to foreground (silent audio \(audioRunning ? "running" : "stopped"))")
         sessions.forEach { $0.freshConnection(reason: "app returned to foreground") }
         if settings.resumeLastScene && settings.runIntent == .runningScene && !isRunning {
@@ -597,17 +610,34 @@ final class AppModel: ObservableObject {
         updateAudio()
     }
 
-    private func updateAudio() {
-        if isRunning && settings.keepRunningInBackground {
+    private func audioInterruption(began: Bool) {
+        audioInterrupted = began
+        if began {
+            audioRunning = false
+            Log.line("Silent audio stopped: interrupted")
+        } else {
+            updateAudio(reason: "interruption ended")
+        }
+    }
+
+    private func updateAudio(reason: String = "settings changed") {
+        guard !audioInterrupted else { return }
+        let wizNeedsApp = settings.bulbs.contains { bulb in
+            guard bulb.kind == .wiz, !bulb.isHeldOff else { return false }
+            return !bulb.followsMain || settings.mode == .oneColor || isRunning || manuallyRunningBulbs.contains(bulb.id)
+        }
+        let resumeNeedsApp = settings.resumeLastScene && settings.runIntent == .runningScene
+        let shouldPlay = wizNeedsApp || resumeNeedsApp || (settings.keepRunningInBackground && isRunning)
+        if shouldPlay {
             if !audioRunning {
-                BackgroundAudio.shared.start()
-                audioRunning = true
-                Log.line("Silent audio running")
+                audioRunning = BackgroundAudio.shared.start()
+                if audioRunning { Log.line("Silent audio started: \(wizNeedsApp ? "WiZ needs app" : resumeNeedsApp ? "resume last scene" : reason)") }
             }
         } else if audioRunning {
             BackgroundAudio.shared.stop()
             audioRunning = false
-            Log.line("Silent audio stopped")
+            let why = isRunning && !settings.keepRunningInBackground ? "background playback disabled" : "nothing is running"
+            Log.line("Silent audio stopped: \(why)")
         }
     }
 

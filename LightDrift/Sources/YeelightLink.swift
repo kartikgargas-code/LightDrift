@@ -39,7 +39,13 @@ final class YeelightLink {
         queue.async { [weak self] in
             guard let self = self else { return }
             guard !self.host.isEmpty else { self.skip(label, reason: "no target address"); return }
-            if label == "off" { self.discardPending(reason: "bulb held off") }
+            if label == "off" {
+                let kept = self.pending.filter { $0.1 == "stop flow" }
+                for (_, name) in self.pending where name != "stop flow" {
+                    self.skip(name, reason: "bulb held off")
+                }
+                self.pending = kept
+            }
             guard self.isReady, let conn = self.connection else {
                 self.pending.append((payload, label))
                 if self.connection == nil { self.makeFreshConnection(reason: "queued command needs a connection") }

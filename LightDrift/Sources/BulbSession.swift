@@ -38,6 +38,10 @@ final class BulbSession: ObservableObject, Identifiable {
     private var lastYeelightBrightness = -1
     private var lastYeelightPulseAt = Date.distantPast
     private var lastYeelightChangeAt = Date.distantPast
+    private var flowActive = false
+    private var flowUnsupported = false
+    private var flowWork: DispatchWorkItem?
+    private var flowStartReplyID: Int?
     private var recentCommands: [Date] = []
     private var isStopped = false
     private var heldOff = false
@@ -94,6 +98,7 @@ final class BulbSession: ObservableObject, Identifiable {
 
     deinit {
         timer?.invalidate()
+        flowWork?.cancel()
         wiz?.cancel()
         yeelight?.cancel()
     }
@@ -115,7 +120,7 @@ final class BulbSession: ObservableObject, Identifiable {
         }
     }
 
-    func setScene(active: Bool, colors: [BulbColor], style: ColorStyle, speed: Double, brightness: Double, solid: Bool = false) {
+    func setScene(active: Bool, colors: [BulbColor], style: ColorStyle, speed: Double, brightness: Double, solid: Bool = false, clockStart: Date) {
         if active && heldOff && !holdReported {
             commandSkipped("color", reason: "bulb held off")
             holdReported = true
@@ -123,6 +128,7 @@ final class BulbSession: ObservableObject, Identifiable {
         let active = active && !heldOff
         guard active else {
             if sceneRunning {
+                stopFlow()
                 sceneRunning = false
                 sceneStart = nil
                 solidSent = false
@@ -136,25 +142,29 @@ final class BulbSession: ObservableObject, Identifiable {
         let signature = colors.map { "\($0.redByte)-\($0.greenByte)-\($0.blueByte)" }.joined(separator: ",")
             + "|" + style.rawValue
             + "|" + String(speed)
+            + "|" + String(brightness)
+        let flowChanged = signature != paletteSignature || !sceneRunning
         if signature != paletteSignature {
             solidSent = false
             lastColorLogAt = .distantPast
             paletteSignature = signature
             self.style = style
             self.speed = speed
-            sceneStart = Date()
+            sceneStart = clockStart
             lastYeelightIndex = -1
             lastYeelightBrightness = -1
             lastYeelightPulseAt = Date.distantPast
         }
         if !sceneRunning {
-            sceneStart = Date()
+            sceneStart = clockStart
             solidSent = false
             lastColorLogAt = .distantPast
             lastYeelightIndex = -1
             lastYeelightBrightness = -1
         }
         sceneRunning = true
+        sceneStart = clockStart
+        if device.kind == .yeelight && flowChanged && !flowUnsupported { scheduleFlow() }
     }
 
     func freshConnection(reason: String) {
@@ -170,6 +180,7 @@ final class BulbSession: ObservableObject, Identifiable {
         if device.kind == .wiz {
             wiz?.send(BulbCommand.off(), label: "off")
         } else {
+            stopFlow(force: true)
             sendYeelight(["method": "set_power", "params": ["off", "smooth", 500]], label: "off")
         }
     }
@@ -187,6 +198,7 @@ final class BulbSession: ObservableObject, Identifiable {
 
     func stop() {
         isStopped = true
+        stopFlow()
         timer?.invalidate()
         timer = nil
         wiz?.cancel()
@@ -273,20 +285,26 @@ final class BulbSession: ObservableObject, Identifiable {
     }
 
     private func handleWizReply(_ data: Data) {
-        let reply = String(data: data, encoding: .utf8) ?? "unreadable reply"
+        let reply = String(decoding: data, as: UTF8.self)
         log("reply: \(String(reply.prefix(120)))")
-        if let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-           object["method"] as? String == "getPilot",
+        if let object = wizObject(from: data),
            let result = object["result"] as? [String: Any] {
-            let state = "state \(result["state"] ?? "?") r \(result["r"] ?? "?") g \(result["g"] ?? "?") b \(result["b"] ?? "?") dimming \(result["dimming"] ?? "?")"
-            if state != lastWizState { lastWizState = state; log(state) }
+            if result["state"] != nil {
+                let state = "state \(result["state"] ?? "?") r \(result["r"] ?? "?") g \(result["g"] ?? "?") b \(result["b"] ?? "?") dimming \(result["dimming"] ?? "?")"
+                if state != lastWizState { lastWizState = state; log(state) }
+            }
+            captureMac(from: object)
         }
-        captureMac(from: data)
         noteHeard()
     }
 
-    private func captureMac(from data: Data) {
-        guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
+    private func wizObject(from data: Data) -> [String: Any]? {
+        guard let first = data.firstIndex(of: 0x7b), let last = data.lastIndex(of: 0x7d), first <= last else { return nil }
+        guard let object = try? JSONSerialization.jsonObject(with: data.subdata(in: first..<(last + 1))) else { return nil }
+        return object as? [String: Any]
+    }
+
+    private func captureMac(from object: [String: Any]) {
         guard let result = object["result"] as? [String: Any] else { return }
         guard let mac = result["mac"] as? String, !mac.isEmpty else { return }
         guard mac.lowercased() != (device.mac ?? "").lowercased() else { return }
@@ -342,7 +360,20 @@ final class BulbSession: ObservableObject, Identifiable {
     }
 
     private func handleYeelightReply(id: Int, result: Any?, text: String) {
-        log("\(id == statusID ? "status" : commandNames.removeValue(forKey: id) ?? "command") reply: \(String(text.prefix(120)))")
+        let isFlowReply = id == flowStartReplyID
+        let name = id == statusID ? "status" : commandNames.removeValue(forKey: id) ?? "command"
+        log("\(name) reply: \(isFlowReply ? text : String(text.prefix(120)))")
+        if isFlowReply {
+            flowStartReplyID = nil
+            if text.contains("\"error\"") {
+                flowActive = false
+                flowUnsupported = true
+                lastYeelightIndex = -1
+                lastYeelightBrightness = -1
+                lastYeelightChangeAt = .distantPast
+                log("flow rejected; using slower color changes")
+            }
+        }
         if id == statusID, let values = result as? [String], values.count >= 3 {
             let state = "power \(values[0]) rgb \(values[1]) bright \(values[2])"
             if state != lastYeelightState { lastYeelightState = state; log(state) }
@@ -362,6 +393,7 @@ final class BulbSession: ObservableObject, Identifiable {
                 sendYeelightStatus()
             }
         }
+        if connectionReady && device.kind == .yeelight && sceneRunning && !flowUnsupported { scheduleFlow() }
     }
 
     private func noteHeard() {
@@ -377,6 +409,7 @@ final class BulbSession: ObservableObject, Identifiable {
         if !wasReachable {
             log("bulb back after \(missed) missed checks")
             onBack?(self)
+            if device.kind == .yeelight && sceneRunning && !flowUnsupported { scheduleFlow() }
         }
     }
 
@@ -394,6 +427,12 @@ final class BulbSession: ObservableObject, Identifiable {
         connectionWaitReported = false
         solidSent = false
         lastColorLogAt = .distantPast
+        if device.kind == .yeelight {
+            flowWork?.cancel()
+            flowWork = nil
+            flowActive = false
+            flowStartReplyID = nil
+        }
         probeOutstanding = false
         probeSentAt = nil
         consecutiveMisses = 0
@@ -430,29 +469,15 @@ final class BulbSession: ObservableObject, Identifiable {
     }
 
     private func tickYeelight(now: Date) {
+        guard flowUnsupported else { return }
         guard !heldOff else { return }
         guard canDriveScene() else { return }
         guard let start = sceneStart, !colors.isEmpty else { return }
         guard now.timeIntervalSince(lastYeelightChangeAt) >= 1.5 else { return }
         let elapsed = now.timeIntervalSince(start)
-        let secondsPerColor = max(2, min(60, speed))
+        let secondsPerColor = max(3, min(60, speed))
         let position = elapsed / secondsPerColor
         let index = colors.count == 1 ? 0 : Int(floor(position)) % colors.count
-        let progress = position - floor(position)
-
-        if style == .pulse {
-            guard now.timeIntervalSince(lastYeelightPulseAt) >= 1.5 else { return }
-            lastYeelightPulseAt = now
-            if index != lastYeelightIndex {
-                if sendYeelightColor(colors[index]) { lastYeelightIndex = index }
-                return
-            }
-            let factor = 0.15 + 0.85 * sin(Double.pi * progress)
-            let dim = max(10, min(100, Int((brightness * factor).rounded())))
-            guard dim != lastYeelightBrightness else { return }
-            if sendYeelightBrightness(dim) { lastYeelightBrightness = dim }
-            return
-        }
 
         if index != lastYeelightIndex {
             if sendYeelightColor(colors[index]) { lastYeelightIndex = index }
@@ -465,15 +490,54 @@ final class BulbSession: ObservableObject, Identifiable {
         }
     }
 
+    private func scheduleFlow() {
+        flowWork?.cancel()
+        guard sceneRunning, !heldOff, !flowUnsupported else { return }
+        let work = DispatchWorkItem { [weak self] in self?.startFlowIfReady() }
+        flowWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6, execute: work)
+    }
+
+    private func startFlowIfReady() {
+        flowWork = nil
+        guard sceneRunning, !heldOff, !flowUnsupported else { return }
+        guard connectionReady, isReachable else {
+            commandSkipped("flow", reason: connectionReady ? "bulb not answering" : "connection not ready")
+            return
+        }
+        guard let (expression, duration) = YeelightFlow.expression(
+            colors: colors, style: style, speed: speed, brightness: brightness
+        ) else {
+            commandSkipped("flow", reason: "no colors")
+            return
+        }
+        sendYeelight(["method": "set_power", "params": ["on", "smooth", 500]], label: "on")
+        flowStartReplyID = sendYeelight(
+            ["method": "start_cf", "params": [0, 1, expression]],
+            label: "start flow"
+        )
+        flowActive = true
+        log("flow started: \(colors.count) colors, \(style.label), \(duration) ms")
+    }
+
+    private func stopFlow(force: Bool = false) {
+        let hadFlow = flowActive || flowWork != nil
+        flowWork?.cancel()
+        flowWork = nil
+        flowActive = false
+        flowStartReplyID = nil
+        if device.kind == .yeelight && (hadFlow || force) {
+            sendYeelight(["method": "stop_cf", "params": [Any]()], label: "stop flow")
+        }
+    }
+
     private func sendYeelightColor(_ color: BulbColor) -> Bool {
         guard canSendColor() else { commandSkipped("color", reason: "Yeelight command limit"); return false }
         let value = color.redByte * 65536 + color.greenByte * 256 + color.blueByte
-        let milliseconds = max(500, Int(max(2, min(60, speed)) * 1000))
-        let effect = style == .fade ? "smooth" : "sudden"
-        let duration = style == .fade ? milliseconds : 0
+        let duration = Int(max(3, min(60, speed)) * 1000)
         sendYeelight([
             "method": "set_rgb",
-            "params": [value, effect, duration]
+            "params": [value, "smooth", duration]
         ], label: "color \(color.redByte),\(color.greenByte),\(color.blueByte)")
         lastYeelightChangeAt = Date()
         return true
@@ -507,13 +571,14 @@ final class BulbSession: ObservableObject, Identifiable {
         return commandID
     }
 
-    private func sendYeelight(_ command: [String: Any], label: String) {
+    @discardableResult private func sendYeelight(_ command: [String: Any], label: String) -> Int {
         let id = nextCommandID()
         var payload = command
         payload["id"] = id
         commandNames[id] = label
         noteCommand()
         yeelight?.send(payload, label: label)
+        return id
     }
 
     private func commandSent(_ label: String, address: String) {
