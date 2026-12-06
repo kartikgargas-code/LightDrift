@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 import SwiftUI
 import UIKit
@@ -7,68 +8,61 @@ final class AppModel: ObservableObject {
         didSet { settingsChanged() }
     }
     @Published var isRunning = false
-    @Published var isBulbReachable = false
-    @Published var statusText = "Looking for your bulb"
     @Published var runningSceneID: UUID?
     @Published var foundBulbs: [String] = []
     @Published var isFindingBulbs = false
     @Published var finderNote = ""
+    @Published var finderKind: BulbKind = .wiz
+    @Published private(set) var sessions: [BulbSession] = []
 
-    private let bulb = BulbLink()
-    private let finder = BulbFinder()
-    private var engineTimer: Timer?
-    private var statusTimer: Timer?
+    private let wizFinder = BulbFinder()
+    private let macFinder = BulbFinder()
+    private let yeelightFinder = YeelightFinder()
     private var sceneStart: Date?
     private var runningName = "My colors"
-    private var statusProbeOutstanding = false
-    private var statusProbeSentAt: Date?
-    private var missedStatusReplies = 0
-    private var consecutiveStatusMisses = 0
-    private var lastReplyAt = Date()
-    private var lastStatusRequestAt = Date()
-    private var connectionReady = false
-    private var lastConnectedAddress = ""
     private var saveWorkItem: DispatchWorkItem?
     private var audioRunning = false
+    private var keeperTimer: Timer?
+    private var macScanInProgress = false
+    private var lastMacScanAt: [UUID: Date] = [:]
+    private var cancellables = Set<AnyCancellable>()
     private var backgroundObserver: NSObjectProtocol?
     private var foregroundObserver: NSObjectProtocol?
 
+    var statusText: String {
+        if settings.bulbs.isEmpty {
+            return "Add a bulb to get started"
+        }
+        if isRunning {
+            return "Running: \(runningName)"
+        }
+        return answeringCount > 0 ? "Bulb found" : "Bulb not answering, waiting"
+    }
+
+    var bulbSummary: String {
+        "\(answeringCount) of \(settings.bulbs.count) bulbs answering"
+    }
+
+    var anyBulbAnswering: Bool {
+        answeringCount > 0
+    }
+
+    var scenesAreRunning: Bool { isRunning }
+
+    private var answeringCount: Int {
+        sessions.filter { $0.isReachable }.count
+    }
+
     init() {
         settings = SettingsStore.load()
-
-        bulb.onResponse = { [weak self] data in
-            self?.handleReply(data)
-        }
-        bulb.onFailure = { [weak self] message in
-            self?.logError(message)
-        }
-        bulb.onState = { [weak self] state in
-            self?.handleConnectionState(state)
-        }
-
-        backgroundObserver = NotificationCenter.default.addObserver(
-            forName: UIApplication.didEnterBackgroundNotification,
-            object: nil,
-            queue: .main
-        ) { [weak self] _ in
-            self?.appDidEnterBackground()
-        }
-        foregroundObserver = NotificationCenter.default.addObserver(
-            forName: UIApplication.willEnterForegroundNotification,
-            object: nil,
-            queue: .main
-        ) { [weak self] _ in
-            self?.appWillEnterForeground()
-        }
-
-        connectBulb()
-        startTimers()
-        startAutoScene()
+        observeLifecycle()
+        syncSessions()
+        startKeeper()
+        startOnLaunch()
     }
 
     deinit {
-        engineTimer?.invalidate()
-        statusTimer?.invalidate()
+        keeperTimer?.invalidate()
         saveWorkItem?.cancel()
         if let observer = backgroundObserver {
             NotificationCenter.default.removeObserver(observer)
@@ -76,6 +70,10 @@ final class AppModel: ObservableObject {
         if let observer = foregroundObserver {
             NotificationCenter.default.removeObserver(observer)
         }
+    }
+
+    func session(for id: UUID) -> BulbSession? {
+        sessions.first { $0.id == id }
     }
 
     // MARK: - Running
@@ -89,8 +87,7 @@ final class AppModel: ObservableObject {
     }
 
     func turnOn() {
-        guard !settings.colors.isEmpty else { return }
-        reconnectBulb(reason: "Start pressed")
+        guard !settings.colors.isEmpty, !settings.bulbs.isEmpty else { return }
         beginRunning(name: currentSceneName)
     }
 
@@ -100,14 +97,9 @@ final class AppModel: ObservableObject {
         isRunning = false
         sceneStart = nil
         runningSceneID = nil
-        statusProbeOutstanding = false
-        statusProbeSentAt = nil
-        missedStatusReplies = 0
-        consecutiveStatusMisses = 0
-        lastStatusRequestAt = Date()
-        bulb.send(BulbCommand.off())
+        settings.runIntent = .stoppedByMe
+        sessions.forEach { $0.powerOff() }
         updateAudio()
-        statusText = isBulbReachable ? "Bulb found" : "Bulb not answering, waiting"
     }
 
     func runScene(_ scene: LightScene) {
@@ -130,12 +122,36 @@ final class AppModel: ObservableObject {
         runningName = name
         isRunning = true
         sceneStart = Date()
+        settings.runIntent = .runningScene
+        settings.lastSceneName = name
+        settings.lastSceneID = runningSceneID
         updateAudio()
-        statusText = isBulbReachable ? "Running: \(name)" : "Bulb not answering, waiting"
-        if isBulbReachable {
-            tick()
-        }
+        sessions.forEach { $0.freshConnection(reason: "Start pressed") }
+        syncSceneToSessions()
         Log.line("Start pressed (\(name))")
+    }
+
+    private func startOnLaunch() {
+        if let id = settings.autoStartSceneID,
+           let scene = settings.scenes.first(where: { $0.id == id }) {
+            runScene(scene)
+            return
+        }
+        guard settings.resumeLastScene, settings.runIntent == .runningScene else { return }
+        restoreLastScene()
+    }
+
+    private func restoreLastScene() {
+        if let id = settings.lastSceneID,
+           let scene = settings.scenes.first(where: { $0.id == id }) {
+            Log.line("Resuming scene \(scene.name)")
+            runScene(scene)
+            return
+        }
+        guard !settings.colors.isEmpty else { return }
+        let name = settings.lastSceneName.isEmpty ? "My colors" : settings.lastSceneName
+        Log.line("Resuming scene \(name)")
+        beginRunning(name: name)
     }
 
     // MARK: - Colors
@@ -192,178 +208,239 @@ final class AppModel: ObservableObject {
         if let runningID = runningSceneID, removedIDs.contains(runningID) {
             runningSceneID = nil
         }
+        if let lastID = settings.lastSceneID, removedIDs.contains(lastID) {
+            settings.lastSceneID = nil
+        }
     }
 
     func toggleAutoStart(_ id: UUID) {
         settings.autoStartSceneID = settings.autoStartSceneID == id ? nil : id
     }
 
-    // MARK: - Bulb
+    // MARK: - Bulbs
+
+    func addBulb(name: String, address: String, kind: BulbKind) {
+        guard settings.bulbs.count < 6 else { return }
+        let trimmed = address.trimmingCharacters(in: .whitespaces)
+        guard !trimmed.isEmpty else { return }
+        let bulb = BulbDevice(name: name, address: trimmed, kind: kind)
+        settings.bulbs.append(bulb)
+        Log.line("Added bulb \(name) (\(kind.label) at \(trimmed))")
+    }
+
+    func deleteBulbs(at offsets: IndexSet) {
+        let removed = offsets.map { settings.bulbs[$0] }
+        settings.bulbs.remove(atOffsets: offsets)
+        for bulb in removed {
+            Log.line("Removed bulb \(bulb.name)")
+        }
+    }
+
+    func setInScene(_ id: UUID, _ on: Bool) {
+        guard let index = settings.bulbs.firstIndex(where: { $0.id == id }) else { return }
+        settings.bulbs[index].isInScene = on
+        Log.line("\(settings.bulbs[index].name): \(on ? "in" : "out of") the scene")
+    }
+
+    func setBulbAddress(_ id: UUID, _ address: String) {
+        guard let index = settings.bulbs.firstIndex(where: { $0.id == id }) else { return }
+        settings.bulbs[index].address = address.trimmingCharacters(in: .whitespaces)
+    }
 
     func findBulbs() {
         guard !isFindingBulbs else { return }
-        isFindingBulbs = true
-        foundBulbs = []
-        finderNote = "Looking around your Wi-Fi…"
-
         guard let prefix = NetworkInfo.subnetPrefix() else {
             isFindingBulbs = false
+            foundBulbs = []
             finderNote = "This phone is not on Wi-Fi right now."
             return
         }
 
-        finder.start(prefix: prefix) { [weak self] addresses in
-            guard let self = self else { return }
-            self.isFindingBulbs = false
-            self.foundBulbs = addresses
-            self.finderNote = addresses.isEmpty ? "No bulbs answered. Check that the bulb is on and on this Wi-Fi." : ""
-            Log.line("Bulb search finished with \(addresses.count) answer(s)")
-            if !addresses.isEmpty {
-                self.reconnectBulb(reason: "Find my bulb found the bulb")
+        isFindingBulbs = true
+        foundBulbs = []
+        finderNote = "Looking around your Wi-Fi…"
+        let kind = finderKind
+        Log.line("Looking for \(kind.label) bulbs")
+
+        switch kind {
+        case .wiz:
+            wizFinder.start(prefix: prefix) { [weak self] found in
+                guard let self = self else { return }
+                self.finishFind(addresses: found.map { $0.address }, kind: .wiz)
+            }
+        case .yeelight:
+            yeelightFinder.start(prefix: prefix) { [weak self] addresses in
+                guard let self = self else { return }
+                self.finishFind(addresses: addresses, kind: .yeelight)
             }
         }
     }
 
-    func useBulb(at address: String) {
-        settings.bulbAddress = address
-        Log.line("Using bulb \(address)")
+    private func finishFind(addresses: [String], kind: BulbKind) {
+        isFindingBulbs = false
+        foundBulbs = addresses
+        finderNote = addresses.isEmpty ? "No \(kind.label) bulbs answered. Check that the bulb is on and on this Wi-Fi." : ""
+        Log.line("\(kind.label) search finished with \(addresses.count) answer(s)")
+        guard !addresses.isEmpty else { return }
+        for session in sessions where session.kind == kind && addresses.contains(session.address) {
+            session.freshConnection(reason: "Find my bulb found the bulb")
+        }
     }
 
-    private func connectBulb(reason: String = "connecting to the bulb") {
-        let host = settings.bulbAddress.trimmingCharacters(in: .whitespaces)
-        guard !host.isEmpty else { return }
-        lastConnectedAddress = settings.bulbAddress
-        Log.line("Connecting to bulb \(host)")
-        isBulbReachable = false
-        connectionReady = false
-        statusProbeOutstanding = false
-        statusProbeSentAt = nil
-        missedStatusReplies = 0
-        consecutiveStatusMisses = 0
-        lastReplyAt = Date()
-        lastStatusRequestAt = Date()
-        bulb.connect(to: host, reason: reason)
+    func useFoundBulb(address: String, kind: BulbKind) {
+        Log.line("Chose \(kind.label) bulb at \(address)")
+        if let index = settings.bulbs.firstIndex(where: { $0.kind == kind }) {
+            settings.bulbs[index].address = address
+            return
+        }
+        guard settings.bulbs.count < 6 else { return }
+        settings.bulbs.append(BulbDevice(name: "\(kind.label) bulb", address: address, kind: kind))
     }
 
-    private func handleReply(_ data: Data) {
-        Log.line("Bulb reply received (\(data.count) bytes)")
-        let missed = missedStatusReplies
-        let wasReachable = isBulbReachable
-        statusProbeOutstanding = false
-        statusProbeSentAt = nil
-        missedStatusReplies = 0
-        consecutiveStatusMisses = 0
-        lastReplyAt = Date()
-        isBulbReachable = true
-        if !wasReachable {
-            Log.line("Bulb back after \(missed) missed replies")
-            if isRunning {
-                sceneStart = Date()
-                statusText = "Running: \(runningName)"
+    // MARK: - Session plumbing
+
+    private func syncSessions() {
+        var kept: [BulbSession] = []
+        for bulb in settings.bulbs {
+            if let existing = sessions.first(where: { $0.id == bulb.id && $0.kind == bulb.kind }) {
+                existing.update(bulb)
+                kept.append(existing)
             } else {
-                statusText = "Bulb found"
+                let session = BulbSession(device: bulb)
+                wire(session)
+                kept.append(session)
             }
-        } else if !isRunning {
-            statusText = "Bulb found"
+        }
+
+        let sameSessions = kept.count == sessions.count
+            && zip(kept, sessions).allSatisfy { pair in pair.0 === pair.1 }
+        if !sameSessions {
+            for session in sessions where !kept.contains(where: { $0 === session }) {
+                session.stop()
+            }
+            sessions = kept
+        }
+
+        syncSceneToSessions()
+    }
+
+    private func wire(_ session: BulbSession) {
+        session.onLost = { [weak self] lost in
+            self?.bulbWentLost(lost)
+        }
+        session.onBack = { [weak self] back in
+            self?.bulbCameBack(back)
+        }
+        session.onDeviceChanged = { [weak self] device in
+            self?.storeDevice(device)
+        }
+        session.objectWillChange
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                self?.objectWillChange.send()
+            }
+            .store(in: &cancellables)
+    }
+
+    private func syncSceneToSessions() {
+        for session in sessions {
+            let enabled = settings.bulbs.first(where: { $0.id == session.id })?.isInScene ?? false
+            session.setScene(
+                active: isRunning && enabled,
+                colors: settings.colors,
+                style: settings.style,
+                speed: settings.speed,
+                brightness: settings.brightness
+            )
         }
     }
 
-    private func markBulbLost(missed: Int) {
-        guard isBulbReachable else { return }
-        isBulbReachable = false
-        Log.line("Bulb lost after \(missed) missed status checks")
-        statusText = "Bulb not answering, waiting"
-        reconnectBulb(reason: "bulb was declared lost, waiting on a fresh connection")
+    private func storeDevice(_ device: BulbDevice) {
+        guard let index = settings.bulbs.firstIndex(where: { $0.id == device.id }) else { return }
+        guard settings.bulbs[index].mac != device.mac else { return }
+        settings.bulbs[index].mac = device.mac
     }
 
-    // MARK: - Engine
-
-    private func tick() {
-        guard isRunning, isBulbReachable, let start = sceneStart else { return }
-        let elapsed = Date().timeIntervalSince(start)
-        guard let frame = ColorEngine.frame(
-            colors: settings.colors,
-            style: settings.style,
-            speed: settings.speed,
-            brightness: settings.brightness,
-            elapsed: elapsed
-        ) else { return }
-        bulb.send(BulbCommand.setPilot(frame))
+    private func bulbWentLost(_ session: BulbSession) {
+        Log.line("\(session.displayName): still checking every 3 seconds")
     }
 
-    private func checkBulbStatus() {
+    private func bulbCameBack(_ session: BulbSession) {
+        if isRunning {
+            let enabled = settings.bulbs.first(where: { $0.id == session.id })?.isInScene ?? false
+            if enabled {
+                Log.line("\(session.displayName): scene restarted")
+            }
+            return
+        }
+        guard settings.resumeLastScene, settings.runIntent == .runningScene else { return }
+        Log.line("\(session.displayName): scene restarted")
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self, !self.isRunning else { return }
+            self.restoreLastScene()
+        }
+    }
+
+    // MARK: - WiZ address lookup
+
+    private func startKeeper() {
+        let timer = Timer(timeInterval: 1.0, repeats: true) { [weak self] _ in
+            self?.checkLostWiZBulbs()
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        keeperTimer = timer
+    }
+
+    private func checkLostWiZBulbs() {
         let now = Date()
+        for session in sessions {
+            guard session.kind == .wiz, !session.isReachable else { continue }
+            guard let mac = session.mac, !mac.isEmpty else { continue }
+            guard now.timeIntervalSince(session.lastHeardAt) >= 20 else { continue }
+            if let last = lastMacScanAt[session.id], now.timeIntervalSince(last) < 20 { continue }
+            guard !macScanInProgress else { continue }
+            lastMacScanAt[session.id] = now
+            scanForWiZAddress(sessionID: session.id, mac: mac, name: session.displayName)
+        }
+    }
 
-        if statusProbeOutstanding {
-            guard let sent = statusProbeSentAt else {
-                statusProbeOutstanding = false
+    private func scanForWiZAddress(sessionID: UUID, mac: String, name: String) {
+        guard let prefix = NetworkInfo.subnetPrefix() else { return }
+        macScanInProgress = true
+        Log.line("\(name): lost for 20 seconds, scanning the Wi-Fi for its address")
+        macFinder.start(prefix: prefix) { [weak self] found in
+            guard let self = self else { return }
+            self.macScanInProgress = false
+            guard let session = self.sessions.first(where: { $0.id == sessionID }) else { return }
+            guard let match = found.first(where: { ($0.mac ?? "").lowercased() == mac.lowercased() }) else {
+                Log.line("\(name): scan finished, no bulb with that MAC address answered")
                 return
             }
-            guard now.timeIntervalSince(sent) >= 2.0 else { return }
-
-            statusProbeOutstanding = false
-            statusProbeSentAt = nil
-            missedStatusReplies += 1
-            consecutiveStatusMisses += 1
-            Log.line("Status check timed out after 2s (\(consecutiveStatusMisses) in a row, \(missedStatusReplies) since the last reply)")
-
-            if missedStatusReplies >= 4 {
-                markBulbLost(missed: missedStatusReplies)
-            } else if consecutiveStatusMisses >= 2 {
-                reconnectBulb(reason: "\(consecutiveStatusMisses) status checks in a row got no reply")
+            guard match.address != session.address else {
+                Log.line("\(name): still at \(match.address)")
+                return
             }
-            return
+            Log.line("\(name): found at \(match.address), was \(session.address)")
+            self.setBulbAddress(sessionID, match.address)
         }
-
-        let due: Bool
-        if !isBulbReachable {
-            due = now.timeIntervalSince(lastStatusRequestAt) >= 3.0
-        } else if isRunning {
-            due = now.timeIntervalSince(lastReplyAt) >= 3.0
-        } else {
-            due = now.timeIntervalSince(lastStatusRequestAt) >= 5.0
-        }
-        guard due else { return }
-
-        if !connectionReady {
-            reconnectBulb(reason: "connection was not ready before a status check")
-            return
-        }
-        if !isBulbReachable {
-            reconnectBulb(reason: "bulb is lost, checking on a fresh connection")
-            return
-        }
-        sendStatusRequest()
     }
 
-    private func sendStatusRequest() {
-        statusProbeOutstanding = true
-        statusProbeSentAt = Date()
-        lastStatusRequestAt = Date()
-        Log.line("Status check sent")
-        bulb.send(BulbCommand.getPilot())
-    }
+    // MARK: - App lifecycle
 
-    private func reconnectBulb(reason: String, resetMisses: Bool = false) {
-        let host = settings.bulbAddress.trimmingCharacters(in: .whitespaces)
-        guard !host.isEmpty else { return }
-        Log.line("Fresh connection needed: \(reason)")
-        connectionReady = false
-        statusProbeOutstanding = false
-        statusProbeSentAt = nil
-        consecutiveStatusMisses = 0
-        if resetMisses {
-            missedStatusReplies = 0
+    private func observeLifecycle() {
+        backgroundObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.didEnterBackgroundNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.appDidEnterBackground()
         }
-        lastReplyAt = Date()
-        lastStatusRequestAt = Date()
-        bulb.connect(to: host, reason: reason)
-    }
-
-    private func handleConnectionState(_ state: String) {
-        connectionReady = state == "ready"
-        if connectionReady && !statusProbeOutstanding {
-            sendStatusRequest()
+        foregroundObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.willEnterForegroundNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.appWillEnterForeground()
         }
     }
 
@@ -373,38 +450,17 @@ final class AppModel: ObservableObject {
 
     private func appWillEnterForeground() {
         Log.line("App came back to foreground (silent audio \(audioRunning ? "running" : "stopped"))")
-        reconnectBulb(reason: "app returned to foreground", resetMisses: true)
-    }
-
-    private func startTimers() {
-        let engine = Timer(timeInterval: 0.25, repeats: true) { [weak self] _ in
-            self?.tick()
+        sessions.forEach { $0.freshConnection(reason: "app returned to foreground") }
+        if settings.resumeLastScene && settings.runIntent == .runningScene && !isRunning {
+            restoreLastScene()
         }
-        RunLoop.main.add(engine, forMode: .common)
-        engineTimer = engine
-
-        let status = Timer(timeInterval: 0.5, repeats: true) { [weak self] _ in
-            self?.checkBulbStatus()
-        }
-        RunLoop.main.add(status, forMode: .common)
-        statusTimer = status
-    }
-
-    private func startAutoScene() {
-        guard let id = settings.autoStartSceneID,
-              let scene = settings.scenes.first(where: { $0.id == id }) else { return }
-        runScene(scene)
     }
 
     // MARK: - Settings side effects
 
     private func settingsChanged() {
         scheduleSave()
-
-        if settings.bulbAddress != lastConnectedAddress {
-            connectBulb(reason: "bulb address changed")
-        }
-
+        syncSessions()
         updateAudio()
     }
 
@@ -430,9 +486,5 @@ final class AppModel: ObservableObject {
         }
         saveWorkItem = item
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.4, execute: item)
-    }
-
-    private func logError(_ message: String) {
-        Log.line("error: \(message)")
     }
 }

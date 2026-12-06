@@ -3,7 +3,6 @@ import UIKit
 
 struct ContentView: View {
     @StateObject private var model = AppModel()
-    @State private var showFinder = false
     @State private var showSceneNamePrompt = false
     @State private var newSceneName = ""
 
@@ -28,9 +27,6 @@ struct ContentView: View {
                 ToolbarItem(placement: .navigationBarTrailing) {
                     EditButton()
                 }
-            }
-            .sheet(isPresented: $showFinder) {
-                BulbFinderView(model: model)
             }
             .alert("Name this scene", isPresented: $showSceneNamePrompt) {
                 TextField("Scene name", text: $newSceneName)
@@ -64,8 +60,8 @@ struct ContentView: View {
             VStack(alignment: .leading, spacing: 6) {
                 Text(model.statusText)
                     .font(.headline)
-                    .foregroundColor(model.isBulbReachable ? Color.primary : Color.orange)
-                Text("Bulb address \(model.settings.bulbAddress)")
+                    .foregroundColor(model.anyBulbAnswering ? Color.primary : Color.orange)
+                Text(model.bulbSummary)
                     .font(.footnote)
                     .foregroundColor(.secondary)
             }
@@ -227,31 +223,36 @@ struct ContentView: View {
 
     private var bulbSection: some View {
         Section {
-            HStack {
-                Text("Bulb address")
-                Spacer()
-                TextField(
-                    "192.168.1.3",
-                    text: Binding(
-                        get: { model.settings.bulbAddress },
-                        set: { model.settings.bulbAddress = $0 }
-                    )
-                )
-                .multilineTextAlignment(.trailing)
-                .keyboardType(.decimalPad)
-                .frame(maxWidth: 160)
+            ForEach(model.settings.bulbs) { bulb in
+                BulbRow(model: model, bulb: bulb)
+            }
+            .onDelete { offsets in
+                model.deleteBulbs(at: offsets)
             }
 
-            Button {
-                model.findBulbs()
-                showFinder = true
+            if model.settings.bulbs.count < 6 {
+                NavigationLink {
+                    AddBulbView(model: model)
+                } label: {
+                    Label("Add bulb", systemImage: "plus.circle")
+                }
+            }
+
+            NavigationLink {
+                BulbFinderView(model: model)
             } label: {
                 Label("Find my bulb", systemImage: "wifi")
             }
         } header: {
-            Text("Bulb")
+            HStack {
+                Text("Bulbs")
+                Spacer()
+                Text("\(model.settings.bulbs.count) of 6")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+            }
         } footer: {
-            Text("Your phone and the bulb must be on the same Wi-Fi.")
+            Text("Your phone and the bulbs must be on the same Wi-Fi. Swipe a bulb to remove it.")
         }
     }
 
@@ -280,6 +281,14 @@ struct ContentView: View {
                 )
             )
 
+            Toggle(
+                "Resume last scene",
+                isOn: Binding(
+                    get: { model.settings.resumeLastScene },
+                    set: { model.settings.resumeLastScene = $0 }
+                )
+            )
+
             Button(role: .destructive) {
                 model.turnOff(source: "Stop")
             } label: {
@@ -289,7 +298,7 @@ struct ContentView: View {
         } header: {
             Text("Background")
         } footer: {
-            Text("With this on, the colors keep changing after you lock the phone. Tap Stop to shut the bulb off.")
+            Text("With the first switch on, the colors keep changing after you lock the phone. Resume last scene brings your scene back by itself after a bulb is switched off and on at the wall. Tap Stop to shut the bulbs off.")
         }
     }
 }

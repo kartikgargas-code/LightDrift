@@ -76,6 +76,54 @@ enum ColorStyle: String, Codable, CaseIterable, Identifiable {
     }
 }
 
+enum BulbKind: String, Codable, CaseIterable, Identifiable {
+    case wiz
+    case yeelight
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .wiz:
+            return "WiZ"
+        case .yeelight:
+            return "Yeelight"
+        }
+    }
+
+    var defaultAddress: String {
+        switch self {
+        case .wiz:
+            return "192.168.1.3"
+        case .yeelight:
+            return "192.168.1.14"
+        }
+    }
+}
+
+struct BulbDevice: Codable, Identifiable, Equatable {
+    var id: UUID
+    var name: String
+    var address: String
+    var kind: BulbKind
+    var isInScene: Bool
+    var mac: String?
+
+    init(id: UUID = UUID(), name: String, address: String, kind: BulbKind, isInScene: Bool = true, mac: String? = nil) {
+        self.id = id
+        self.name = name
+        self.address = address
+        self.kind = kind
+        self.isInScene = isInScene
+        self.mac = mac
+    }
+}
+
+enum RunIntent: String, Codable {
+    case stoppedByMe
+    case runningScene
+}
+
 struct LightScene: Codable, Identifiable, Equatable {
     var id: UUID
     var name: String
@@ -95,7 +143,7 @@ struct LightScene: Codable, Identifiable, Equatable {
 }
 
 struct AppSettings: Codable {
-    var bulbAddress: String
+    var bulbs: [BulbDevice]
     var brightness: Double
     var speed: Double
     var style: ColorStyle
@@ -103,9 +151,14 @@ struct AppSettings: Codable {
     var scenes: [LightScene]
     var autoStartSceneID: UUID?
     var keepRunningInBackground: Bool
+    var runIntent: RunIntent
+    var lastSceneID: UUID?
+    var lastSceneName: String
+    var resumeLastScene: Bool
 
     enum CodingKeys: String, CodingKey {
         case bulbAddress
+        case bulbs
         case brightness
         case speed
         case style
@@ -113,10 +166,14 @@ struct AppSettings: Codable {
         case scenes
         case autoStartSceneID
         case keepRunningInBackground
+        case runIntent
+        case lastSceneID
+        case lastSceneName
+        case resumeLastScene
     }
 
-    init(bulbAddress: String, brightness: Double, speed: Double, style: ColorStyle, colors: [BulbColor], scenes: [LightScene], autoStartSceneID: UUID?, keepRunningInBackground: Bool) {
-        self.bulbAddress = bulbAddress
+    init(bulbs: [BulbDevice], brightness: Double, speed: Double, style: ColorStyle, colors: [BulbColor], scenes: [LightScene], autoStartSceneID: UUID?, keepRunningInBackground: Bool, runIntent: RunIntent, lastSceneID: UUID?, lastSceneName: String, resumeLastScene: Bool) {
+        self.bulbs = bulbs
         self.brightness = brightness
         self.speed = speed
         self.style = style
@@ -124,12 +181,17 @@ struct AppSettings: Codable {
         self.scenes = scenes
         self.autoStartSceneID = autoStartSceneID
         self.keepRunningInBackground = keepRunningInBackground
+        self.runIntent = runIntent
+        self.lastSceneID = lastSceneID
+        self.lastSceneName = lastSceneName
+        self.resumeLastScene = resumeLastScene
     }
 
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         let fallback = AppSettings.standard
-        bulbAddress = try container.decodeIfPresent(String.self, forKey: .bulbAddress) ?? fallback.bulbAddress
+        let legacyAddress = try container.decodeIfPresent(String.self, forKey: .bulbAddress) ?? "192.168.1.3"
+        bulbs = try container.decodeIfPresent([BulbDevice].self, forKey: .bulbs) ?? [BulbDevice(name: "WiZ bulb", address: legacyAddress, kind: .wiz)]
         brightness = try container.decodeIfPresent(Double.self, forKey: .brightness) ?? fallback.brightness
         speed = try container.decodeIfPresent(Double.self, forKey: .speed) ?? fallback.speed
         style = try container.decodeIfPresent(ColorStyle.self, forKey: .style) ?? fallback.style
@@ -137,10 +199,14 @@ struct AppSettings: Codable {
         scenes = try container.decodeIfPresent([LightScene].self, forKey: .scenes) ?? []
         autoStartSceneID = try container.decodeIfPresent(UUID.self, forKey: .autoStartSceneID)
         keepRunningInBackground = try container.decodeIfPresent(Bool.self, forKey: .keepRunningInBackground) ?? true
+        runIntent = try container.decodeIfPresent(RunIntent.self, forKey: .runIntent) ?? .stoppedByMe
+        lastSceneID = try container.decodeIfPresent(UUID.self, forKey: .lastSceneID)
+        lastSceneName = try container.decodeIfPresent(String.self, forKey: .lastSceneName) ?? "My colors"
+        resumeLastScene = try container.decodeIfPresent(Bool.self, forKey: .resumeLastScene) ?? true
     }
 
     static let standard = AppSettings(
-        bulbAddress: "192.168.1.3",
+        bulbs: [BulbDevice(name: "WiZ bulb", address: "192.168.1.3", kind: .wiz)],
         brightness: 100,
         speed: 10,
         style: .fade,
@@ -152,6 +218,10 @@ struct AppSettings: Codable {
         ],
         scenes: [],
         autoStartSceneID: nil,
-        keepRunningInBackground: true
+        keepRunningInBackground: true,
+        runIntent: .stoppedByMe,
+        lastSceneID: nil,
+        lastSceneName: "My colors",
+        resumeLastScene: true
     )
 }

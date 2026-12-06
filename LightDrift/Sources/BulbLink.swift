@@ -8,10 +8,15 @@ final class BulbLink {
     private var host = ""
     private var isReady = false
     private var pending: Data?
+    private let name: String
 
     var onResponse: ((Data) -> Void)?
     var onFailure: ((String) -> Void)?
     var onState: ((String) -> Void)?
+
+    init(name: String) {
+        self.name = name
+    }
 
     func connect(to address: String, reason: String) {
         queue.async { [weak self] in
@@ -34,6 +39,18 @@ final class BulbLink {
         }
     }
 
+    func cancel() {
+        queue.async { [weak self] in
+            guard let self = self else { return }
+            self.connection?.stateUpdateHandler = nil
+            self.connection?.cancel()
+            self.connection = nil
+            self.pending = nil
+            self.isReady = false
+            self.generation += 1
+        }
+    }
+
     private func makeFreshConnection(reason: String) {
         if let old = connection {
             old.stateUpdateHandler = nil
@@ -50,8 +67,9 @@ final class BulbLink {
         connection = conn
 
         let address = host
+        let label = name
         DispatchQueue.main.async {
-            Log.line("Fresh connection created (\(reason)) to \(address)")
+            Log.line("\(label): fresh connection created (\(reason)) to \(address)")
         }
 
         conn.stateUpdateHandler = { [weak self] state in
@@ -95,7 +113,7 @@ final class BulbLink {
                 }
             }
             if let error = error {
-                self.report("bulb receive failed: \(error.localizedDescription)")
+                self.report("receive failed: \(error.localizedDescription)")
             } else {
                 self.receiveLoop(on: conn, generation: gen)
             }
@@ -103,15 +121,17 @@ final class BulbLink {
     }
 
     private func logState(_ state: String) {
+        let label = name
         DispatchQueue.main.async {
-            Log.line("Bulb connection \(state)")
+            Log.line("\(label): connection \(state)")
             self.onState?(state)
         }
     }
 
     private func report(_ message: String) {
+        let label = name
         DispatchQueue.main.async {
-            self.onFailure?(message)
+            self.onFailure?("\(label): \(message)")
         }
     }
 }

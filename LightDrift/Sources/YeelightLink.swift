@@ -1,0 +1,238 @@
+import Foundation
+import Network
+
+final class YeelightLink {
+    private let queue = DispatchQueue(label: "com.lightdrift.yeelight")
+    private var connection: NWConnection?
+    private var generation = 0
+    private var host = ""
+    private var isReady = false
+    private var buffer = Data()
+    private let name: String
+
+    var onReply: ((Int, Any?) -> Void)?
+    var onState: ((String) -> Void)?
+    var onFailure: ((String) -> Void)?
+
+    init(name: String) {
+        self.name = name
+    }
+
+    func connect(to address: String, reason: String) {
+        queue.async { [weak self] in
+            guard let self = self else { return }
+            self.host = address.trimmingCharacters(in: .whitespaces)
+            self.buffer = Data()
+            self.makeFreshConnection(reason: reason)
+        }
+    }
+
+    func send(_ object: [String: Any]) {
+        guard let payload = try? JSONSerialization.data(withJSONObject: object) else { return }
+        queue.async { [weak self] in
+            guard let self = self, !self.host.isEmpty else { return }
+            guard self.isReady, let conn = self.connection else {
+                self.makeFreshConnection(reason: "send attempted while the connection was not ready")
+                return
+            }
+            var message = payload
+            message.append(contentsOf: [0x0d, 0x0a])
+            conn.send(content: message, completion: .contentProcessed { _ in })
+        }
+    }
+
+    func cancel() {
+        queue.async { [weak self] in
+            guard let self = self else { return }
+            self.connection?.stateUpdateHandler = nil
+            self.connection?.cancel()
+            self.connection = nil
+            self.isReady = false
+            self.generation += 1
+        }
+    }
+
+    private func makeFreshConnection(reason: String) {
+        if let old = connection {
+            old.stateUpdateHandler = nil
+            old.cancel()
+            connection = nil
+            logState("cancelled")
+        }
+        isReady = false
+        buffer = Data()
+        generation += 1
+        let gen = generation
+        guard !host.isEmpty else { return }
+
+        let conn = NWConnection(host: NWEndpoint.Host(host), port: NWEndpoint.Port(rawValue: 55443)!, using: .tcp)
+        connection = conn
+
+        let address = host
+        let label = name
+        DispatchQueue.main.async {
+            Log.line("\(label): fresh connection created (\(reason)) to \(address)")
+        }
+
+        conn.stateUpdateHandler = { [weak self] state in
+            guard let self = self, gen == self.generation else { return }
+            switch state {
+            case .ready:
+                self.isReady = true
+                self.logState("ready")
+            case .failed(let error):
+                self.isReady = false
+                self.logState("failed: \(error.localizedDescription)")
+            case .waiting(let error):
+                self.isReady = false
+                self.logState("waiting: \(error.localizedDescription)")
+            case .cancelled:
+                self.isReady = false
+                self.logState("cancelled")
+            case .setup:
+                self.logState("setup")
+            case .preparing:
+                self.logState("preparing")
+            @unknown default:
+                self.logState("unknown")
+            }
+        }
+
+        conn.start(queue: queue)
+        receiveLoop(on: conn, generation: gen)
+    }
+
+    private func receiveLoop(on conn: NWConnection, generation gen: Int) {
+        conn.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [weak self] data, _, isComplete, error in
+            guard let self = self, gen == self.generation else { return }
+            if let data = data, !data.isEmpty {
+                self.buffer.append(data)
+                self.deliverLines()
+            }
+            if let error = error {
+                self.report("receive failed: \(error.localizedDescription)")
+                return
+            }
+            if isComplete {
+                self.report("connection closed by the bulb")
+                return
+            }
+            self.receiveLoop(on: conn, generation: gen)
+        }
+    }
+
+    private func deliverLines() {
+        while let index = buffer.firstIndex(of: 0x0a) {
+            var line = buffer.subdata(in: 0..<index)
+            buffer.removeSubrange(0...index)
+            if line.last == 0x0d {
+                line.removeLast()
+            }
+            handle(line: line)
+        }
+    }
+
+    private func handle(line: Data) {
+        guard !line.isEmpty else { return }
+        guard let object = try? JSONSerialization.jsonObject(with: line) as? [String: Any] else { return }
+        if object["method"] != nil {
+            return
+        }
+        guard let id = object["id"] as? Int else { return }
+        let result = object["result"]
+        DispatchQueue.main.async {
+            self.onReply?(id, result)
+        }
+    }
+
+    private func logState(_ state: String) {
+        let label = name
+        DispatchQueue.main.async {
+            Log.line("\(label): connection \(state)")
+            self.onState?(state)
+        }
+    }
+
+    private func report(_ message: String) {
+        let label = name
+        DispatchQueue.main.async {
+            self.onFailure?("\(label): \(message)")
+        }
+    }
+}
+
+final class YeelightFinder {
+    private let queue = DispatchQueue(label: "com.lightdrift.yeelightfinder")
+    private var prefix = ""
+    private var nextNumber = 1
+    private var found: [String] = []
+    private var isRunning = false
+    private var completion: (([String]) -> Void)?
+
+    private let batchSize = 32
+    private let batchWait: TimeInterval = 1.0
+
+    func start(prefix: String, completion: @escaping ([String]) -> Void) {
+        isRunning = true
+        self.prefix = prefix
+        self.completion = completion
+        found = []
+        nextNumber = 1
+        scanBatch()
+    }
+
+    func cancel() {
+        isRunning = false
+    }
+
+    private func scanBatch() {
+        guard isRunning else {
+            finish()
+            return
+        }
+        guard nextNumber <= 254 else {
+            finish()
+            return
+        }
+
+        var batch: [NWConnection] = []
+        let end = min(254, nextNumber + batchSize - 1)
+        for number in nextNumber...end {
+            let host = "\(prefix).\(number)"
+            let conn = NWConnection(host: NWEndpoint.Host(host), port: NWEndpoint.Port(rawValue: 55443)!, using: .tcp)
+            conn.stateUpdateHandler = { [weak self] state in
+                guard let self = self else { return }
+                if case .ready = state {
+                    if !self.found.contains(host) {
+                        self.found.append(host)
+                    }
+                    conn.cancel()
+                }
+            }
+            conn.start(queue: queue)
+            batch.append(conn)
+        }
+        nextNumber = end + 1
+
+        queue.asyncAfter(deadline: .now() + batchWait) { [weak self] in
+            guard let self = self else { return }
+            for conn in batch {
+                conn.stateUpdateHandler = nil
+                conn.cancel()
+            }
+            self.scanBatch()
+        }
+    }
+
+    private func finish() {
+        isRunning = false
+        let addresses = found.sorted { left, right in
+            left.compare(right, options: .numeric) == .orderedAscending
+        }
+        let done = completion
+        completion = nil
+        DispatchQueue.main.async {
+            done?(addresses)
+        }
+    }
+}

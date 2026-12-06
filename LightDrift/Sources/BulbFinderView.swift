@@ -2,11 +2,23 @@ import SwiftUI
 
 struct BulbFinderView: View {
     @ObservedObject var model: AppModel
-    @Environment(\.dismiss) private var dismiss
 
     var body: some View {
-        NavigationStack {
-            List {
+        List {
+            Section {
+                Picker("Type", selection: $model.finderKind) {
+                    ForEach(BulbKind.allCases) { option in
+                        Text(option.label).tag(option)
+                    }
+                }
+                .pickerStyle(.segmented)
+            } footer: {
+                Text(model.finderKind == .wiz
+                     ? "WiZ bulbs are found by asking every address on your Wi-Fi."
+                     : "Yeelight bulbs are found by knocking on port 55443 of every address.")
+            }
+
+            Section {
                 if model.isFindingBulbs {
                     HStack(spacing: 10) {
                         ProgressView()
@@ -15,14 +27,13 @@ struct BulbFinderView: View {
                 }
 
                 if model.foundBulbs.isEmpty {
-                    Text(model.finderNote.isEmpty ? "No bulbs answered yet." : model.finderNote)
+                    Text(model.finderNote.isEmpty ? "No bulbs found yet." : model.finderNote)
                         .foregroundColor(.secondary)
                 }
 
                 ForEach(model.foundBulbs, id: \.self) { address in
                     Button {
-                        model.useBulb(at: address)
-                        dismiss()
+                        model.useFoundBulb(address: address, kind: model.finderKind)
                     } label: {
                         HStack(spacing: 10) {
                             Image(systemName: "lightbulb.fill")
@@ -32,21 +43,24 @@ struct BulbFinderView: View {
                         }
                     }
                 }
+            } header: {
+                Text("Found")
             }
-            .navigationTitle("Find my bulb")
-            .toolbar {
-                ToolbarItem(placement: .navigationBarLeading) {
-                    Button("Close") {
-                        dismiss()
-                    }
+        }
+        .navigationTitle("Find my bulb")
+        .toolbar {
+            ToolbarItem(placement: .navigationBarTrailing) {
+                Button("Search again") {
+                    model.findBulbs()
                 }
-                ToolbarItem(placement: .navigationBarTrailing) {
-                    Button("Search again") {
-                        model.findBulbs()
-                    }
-                    .disabled(model.isFindingBulbs)
-                }
+                .disabled(model.isFindingBulbs)
             }
+        }
+        .onAppear {
+            model.findBulbs()
+        }
+        .onChange(of: model.finderKind) { _ in
+            model.findBulbs()
         }
     }
 }

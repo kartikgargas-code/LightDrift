@@ -1,18 +1,23 @@
 import Foundation
 import Network
 
+struct WiZFound {
+    let address: String
+    let mac: String?
+}
+
 final class BulbFinder {
     private let queue = DispatchQueue(label: "com.lightdrift.finder")
     private var prefix = ""
     private var nextNumber = 1
-    private var found: [String] = []
+    private var found: [WiZFound] = []
     private var isRunning = false
-    private var completion: (([String]) -> Void)?
+    private var completion: (([WiZFound]) -> Void)?
 
     private let batchSize = 30
     private let batchWait: TimeInterval = 0.8
 
-    func start(prefix: String, completion: @escaping ([String]) -> Void) {
+    func start(prefix: String, completion: @escaping ([WiZFound]) -> Void) {
         isRunning = true
         self.prefix = prefix
         self.completion = completion
@@ -54,6 +59,7 @@ final class BulbFinder {
         queue.asyncAfter(deadline: .now() + batchWait) { [weak self] in
             guard let self = self else { return }
             for conn in batch {
+                conn.stateUpdateHandler = nil
                 conn.cancel()
             }
             self.scanBatch()
@@ -63,9 +69,9 @@ final class BulbFinder {
     private func receive(on conn: NWConnection, host: String) {
         conn.receiveMessage { [weak self] data, _, _, error in
             guard let self = self else { return }
-            if let data = data, !data.isEmpty, self.looksLikeBulb(data) {
-                if !self.found.contains(host) {
-                    self.found.append(host)
+            if let data = data, !data.isEmpty, let bulb = self.details(from: data, host: host) {
+                if !self.found.contains(where: { $0.address == host }) {
+                    self.found.append(bulb)
                 }
             }
             if error == nil {
@@ -74,22 +80,23 @@ final class BulbFinder {
         }
     }
 
-    private func looksLikeBulb(_ data: Data) -> Bool {
+    private func details(from data: Data, host: String) -> WiZFound? {
         guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-            return false
+            return nil
         }
-        return object["result"] != nil || object["method"] != nil
+        guard let result = object["result"] as? [String: Any] else { return nil }
+        return WiZFound(address: host, mac: result["mac"] as? String)
     }
 
     private func finish() {
         isRunning = false
-        let addresses = found.sorted { left, right in
-            left.compare(right, options: .numeric) == .orderedAscending
+        let bulbs = found.sorted { left, right in
+            left.address.compare(right.address, options: .numeric) == .orderedAscending
         }
         let done = completion
         completion = nil
         DispatchQueue.main.async {
-            done?(addresses)
+            done?(bulbs)
         }
     }
 }
