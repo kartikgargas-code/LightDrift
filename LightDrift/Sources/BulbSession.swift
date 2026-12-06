@@ -37,6 +37,13 @@ final class BulbSession: ObservableObject, Identifiable {
     private var lastYeelightPulseAt = Date.distantPast
     private var recentCommands: [Date] = []
     private var isStopped = false
+    private var heldOff = false
+    private var holdReported = false
+    private var connectionWaitReported = false
+    private var lastWizState = ""
+    private var lastYeelightState = ""
+    private var lastColorLogAt = Date.distantPast
+    private var commandNames: [Int: String] = [:]
 
     var kind: BulbKind { device.kind }
     var address: String { device.address }
@@ -63,8 +70,8 @@ final class BulbSession: ObservableObject, Identifiable {
         wiz?.onState = { [weak self] state in
             self?.handleState(state)
         }
-        yeelight?.onReply = { [weak self] id, result in
-            self?.handleYeelightReply(id: id, result: result)
+        yeelight?.onReply = { [weak self] id, result, text in
+            self?.handleYeelightReply(id: id, result: result, text: text)
         }
         yeelight?.onFailure = { [weak self] message in
             self?.log(message)
@@ -72,6 +79,10 @@ final class BulbSession: ObservableObject, Identifiable {
         yeelight?.onState = { [weak self] state in
             self?.handleState(state)
         }
+        wiz?.onSent = { [weak self] label, address in self?.commandSent(label, address: address) }
+        yeelight?.onSent = { [weak self] label, address in self?.commandSent(label, address: address) }
+        wiz?.onSkipped = { [weak self] label, reason in self?.commandSkipped(label, reason: reason) }
+        yeelight?.onSkipped = { [weak self] label, reason in self?.commandSkipped(label, reason: reason) }
 
         connectFresh(reason: "app started")
         startTimer()
@@ -100,6 +111,11 @@ final class BulbSession: ObservableObject, Identifiable {
     }
 
     func setScene(active: Bool, colors: [BulbColor], style: ColorStyle, speed: Double, brightness: Double) {
+        if active && heldOff && !holdReported {
+            commandSkipped("color", reason: "bulb held off")
+            holdReported = true
+        }
+        let active = active && !heldOff
         guard active else {
             if sceneRunning {
                 sceneRunning = false
@@ -121,6 +137,11 @@ final class BulbSession: ObservableObject, Identifiable {
             lastYeelightBrightness = -1
             lastYeelightPulseAt = Date.distantPast
         }
+        if !sceneRunning {
+            sceneStart = Date()
+            lastYeelightIndex = -1
+            lastYeelightBrightness = -1
+        }
         sceneRunning = true
     }
 
@@ -129,15 +150,26 @@ final class BulbSession: ObservableObject, Identifiable {
     }
 
     func powerOff() {
+        heldOff = true
+        holdReported = false
         sceneRunning = false
         sceneStart = nil
         if device.kind == .wiz {
-            wiz?.send(BulbCommand.off())
+            wiz?.send(BulbCommand.off(), label: "off")
         } else {
-            noteCommand()
-            yeelight?.send(["id": nextCommandID(), "method": "set_power", "params": ["off", "smooth", 500]])
+            sendYeelight(["method": "set_power", "params": ["off", "smooth", 500]], label: "off")
         }
-        log("off command sent")
+    }
+
+    func releaseHold() { heldOff = false; holdReported = false }
+
+    func powerOn() {
+        releaseHold()
+        if device.kind == .wiz {
+            wiz?.send(BulbCommand.on(), label: "on")
+        } else {
+            sendYeelight(["method": "set_power", "params": ["on", "smooth", 500]], label: "on")
+        }
     }
 
     func stop() {
@@ -228,7 +260,14 @@ final class BulbSession: ObservableObject, Identifiable {
     }
 
     private func handleWizReply(_ data: Data) {
-        log("reply received (\(data.count) bytes)")
+        let reply = String(data: data, encoding: .utf8) ?? "unreadable reply"
+        log("reply: \(String(reply.prefix(120)))")
+        if let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+           object["method"] as? String == "getPilot",
+           let result = object["result"] as? [String: Any] {
+            let state = "state \(result["state"] ?? "?") r \(result["r"] ?? "?") g \(result["g"] ?? "?") b \(result["b"] ?? "?") dimming \(result["dimming"] ?? "?")"
+            if state != lastWizState { lastWizState = state; log(state) }
+        }
         captureMac(from: data)
         noteHeard()
     }
@@ -286,11 +325,15 @@ final class BulbSession: ObservableObject, Identifiable {
         lastProbeAt = Date()
         log("status check sent")
         noteCommand()
-        yeelight?.send(["id": statusID, "method": "get_prop", "params": ["power"]])
+        yeelight?.send(["id": statusID, "method": "get_prop", "params": ["power", "rgb", "bright"]])
     }
 
-    private func handleYeelightReply(id: Int, result: Any?) {
-        log("reply received (id \(id))")
+    private func handleYeelightReply(id: Int, result: Any?, text: String) {
+        log("\(id == statusID ? "status" : commandNames.removeValue(forKey: id) ?? "command") reply: \(String(text.prefix(120)))")
+        if id == statusID, let values = result as? [String], values.count >= 3 {
+            let state = "power \(values[0]) rgb \(values[1]) bright \(values[2])"
+            if state != lastYeelightState { lastYeelightState = state; log(state) }
+        }
         noteHeard()
     }
 
@@ -298,6 +341,7 @@ final class BulbSession: ObservableObject, Identifiable {
 
     private func handleState(_ state: String) {
         connectionReady = state == "ready"
+        if connectionReady { connectionWaitReported = false }
         if connectionReady && !probeOutstanding {
             if device.kind == .wiz {
                 sendWizStatus()
@@ -334,6 +378,7 @@ final class BulbSession: ObservableObject, Identifiable {
 
     private func connectFresh(reason: String) {
         connectionReady = false
+        connectionWaitReported = false
         probeOutstanding = false
         probeSentAt = nil
         consecutiveMisses = 0
@@ -350,7 +395,9 @@ final class BulbSession: ObservableObject, Identifiable {
     // MARK: - Driving the bulb
 
     private func tickWiz(now: Date) {
-        guard isReachable, let start = sceneStart else { return }
+        guard !heldOff else { return }
+        guard canDriveScene() else { return }
+        guard let start = sceneStart else { return }
         let elapsed = now.timeIntervalSince(start)
         guard let frame = ColorEngine.frame(
             colors: colors,
@@ -359,11 +406,16 @@ final class BulbSession: ObservableObject, Identifiable {
             brightness: brightness,
             elapsed: elapsed
         ) else { return }
-        wiz?.send(BulbCommand.setPilot(frame))
+        let color = "color \(frame.red),\(frame.green),\(frame.blue) brightness \(frame.dimming)"
+        let label = now.timeIntervalSince(lastColorLogAt) >= 2 ? color : "scene update"
+        if label != "scene update" { lastColorLogAt = now }
+        wiz?.send(BulbCommand.setPilot(frame), label: label)
     }
 
     private func tickYeelight(now: Date) {
-        guard isReachable, let start = sceneStart, !colors.isEmpty else { return }
+        guard !heldOff else { return }
+        guard canDriveScene() else { return }
+        guard let start = sceneStart, !colors.isEmpty else { return }
         let elapsed = now.timeIntervalSince(start)
         let secondsPerColor = max(2, min(60, speed))
         let position = elapsed / secondsPerColor
@@ -397,27 +449,23 @@ final class BulbSession: ObservableObject, Identifiable {
     }
 
     private func sendYeelightColor(_ color: BulbColor) {
-        guard canSendColor() else { return }
+        guard canSendColor() else { commandSkipped("color", reason: "Yeelight command limit"); return }
         let value = color.redByte * 65536 + color.greenByte * 256 + color.blueByte
         let milliseconds = max(500, Int(max(2, min(60, speed)) * 1000))
         let effect = style == .fade ? "smooth" : "sudden"
         let duration = style == .fade ? milliseconds : 0
-        noteCommand()
-        yeelight?.send([
-            "id": nextCommandID(),
+        sendYeelight([
             "method": "set_rgb",
             "params": [value, effect, duration]
-        ])
+        ], label: "color \(color.redByte),\(color.greenByte),\(color.blueByte)")
     }
 
     private func sendYeelightBrightness(_ dim: Int) {
-        guard canSendColor() else { return }
-        noteCommand()
-        yeelight?.send([
-            "id": nextCommandID(),
+        guard canSendColor() else { commandSkipped("brightness", reason: "Yeelight command limit"); return }
+        sendYeelight([
             "method": "set_bright",
             "params": [max(1, min(100, dim)), "smooth", 500]
-        ])
+        ], label: "brightness \(dim)")
     }
 
     private func canSendColor() -> Bool {
@@ -436,6 +484,35 @@ final class BulbSession: ObservableObject, Identifiable {
             commandID = 1
         }
         return commandID
+    }
+
+    private func sendYeelight(_ command: [String: Any], label: String) {
+        let id = nextCommandID()
+        var payload = command
+        payload["id"] = id
+        commandNames[id] = label
+        noteCommand()
+        yeelight?.send(payload, label: label)
+    }
+
+    private func commandSent(_ label: String, address: String) {
+        if label != "scene update" && label != "status" { log("sent \(label) to \(address)") }
+    }
+
+    private func commandSkipped(_ label: String, reason: String) {
+        log("\(label) not sent: \(reason)")
+    }
+
+    private func canDriveScene() -> Bool {
+        guard isReachable, connectionReady else {
+            if !connectionWaitReported {
+                commandSkipped("color", reason: connectionReady ? "bulb not answering" : "connection not ready")
+                connectionWaitReported = true
+            }
+            return false
+        }
+        connectionWaitReported = false
+        return true
     }
 
     private func log(_ message: String) {

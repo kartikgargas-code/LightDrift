@@ -151,7 +151,11 @@ enum BulbCommand {
     }
 
     static func off() -> Data {
-        setPilot(red: 0, green: 0, blue: 0, dimming: 10, on: false)
+        wrap(["id": 1, "method": "setPilot", "params": ["state": false]])
+    }
+
+    static func on() -> Data {
+        wrap(["id": 1, "method": "setPilot", "params": ["state": true]])
     }
 
     private static func wrap(_ object: [String: Any]) -> Data {

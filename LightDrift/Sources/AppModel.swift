@@ -93,16 +93,24 @@ final class AppModel: ObservableObject {
 
     func turnOff(source: String = "Off") {
         Log.line("\(source) pressed")
-        guard isRunning else { return }
-        isRunning = false
-        sceneStart = nil
-        runningSceneID = nil
+        stopScene()
         settings.runIntent = .stoppedByMe
         sessions.forEach { $0.powerOff() }
         updateAudio()
     }
 
+    private func stopScene() {
+        guard isRunning else { return }
+        isRunning = false
+        sceneStart = nil
+        runningSceneID = nil
+        syncSceneToSessions()
+        Log.line("scene stopped: \(runningName)")
+        updateAudio()
+    }
+
     func runScene(_ scene: LightScene) {
+        stopScene()
         settings.colors = scene.colors
         settings.style = scene.style
         settings.speed = scene.speed
@@ -119,6 +127,9 @@ final class AppModel: ObservableObject {
     }
 
     private func beginRunning(name: String) {
+        let requestedSceneID = runningSceneID
+        stopScene()
+        runningSceneID = requestedSceneID
         runningName = name
         isRunning = true
         sceneStart = Date()
@@ -126,9 +137,16 @@ final class AppModel: ObservableObject {
         settings.lastSceneName = name
         settings.lastSceneID = runningSceneID
         updateAudio()
-        sessions.forEach { $0.freshConnection(reason: "Start pressed") }
+        sessions.forEach { session in
+            session.freshConnection(reason: "Start pressed")
+            if settings.bulbs.first(where: { $0.id == session.id })?.isInScene == true {
+                session.powerOn()
+            } else {
+                session.releaseHold()
+            }
+        }
         syncSceneToSessions()
-        Log.line("Start pressed (\(name))")
+        Log.line("scene started: \(name)")
     }
 
     private func startOnLaunch() {

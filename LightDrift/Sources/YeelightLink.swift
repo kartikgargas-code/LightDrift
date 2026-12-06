@@ -8,11 +8,14 @@ final class YeelightLink {
     private var host = ""
     private var isReady = false
     private var buffer = Data()
+    private var pending: [(Data, String)] = []
     private let name: String
 
-    var onReply: ((Int, Any?) -> Void)?
+    var onReply: ((Int, Any?, String) -> Void)?
     var onState: ((String) -> Void)?
     var onFailure: ((String) -> Void)?
+    var onSent: ((String, String) -> Void)?
+    var onSkipped: ((String, String) -> Void)?
 
     init(name: String) {
         self.name = name
@@ -23,21 +26,29 @@ final class YeelightLink {
             guard let self = self else { return }
             self.host = address.trimmingCharacters(in: .whitespaces)
             self.buffer = Data()
+            self.discardPending(reason: "connection replaced")
             self.makeFreshConnection(reason: reason)
         }
     }
 
-    func send(_ object: [String: Any]) {
-        guard let payload = try? JSONSerialization.data(withJSONObject: object) else { return }
+    func send(_ object: [String: Any], label: String = "status") {
+        guard let payload = try? JSONSerialization.data(withJSONObject: object) else {
+            skip(label, reason: "command could not be prepared")
+            return
+        }
         queue.async { [weak self] in
-            guard let self = self, !self.host.isEmpty else { return }
+            guard let self = self else { return }
+            guard !self.host.isEmpty else { self.skip(label, reason: "no target address"); return }
+            if label == "off" { self.discardPending(reason: "bulb held off") }
             guard self.isReady, let conn = self.connection else {
-                self.makeFreshConnection(reason: "send attempted while the connection was not ready")
+                self.pending.append((payload, label))
+                if self.connection == nil { self.makeFreshConnection(reason: "queued command needs a connection") }
                 return
             }
             var message = payload
             message.append(contentsOf: [0x0d, 0x0a])
             conn.send(content: message, completion: .contentProcessed { _ in })
+            self.sent(label)
         }
     }
 
@@ -47,6 +58,7 @@ final class YeelightLink {
             self.connection?.stateUpdateHandler = nil
             self.connection?.cancel()
             self.connection = nil
+            self.discardPending(reason: "connection cancelled")
             self.isReady = false
             self.generation += 1
         }
@@ -79,6 +91,14 @@ final class YeelightLink {
             switch state {
             case .ready:
                 self.isReady = true
+                let queued = self.pending
+                self.pending = []
+                for (payload, label) in queued {
+                    var message = payload
+                    message.append(contentsOf: [0x0d, 0x0a])
+                    conn.send(content: message, completion: .contentProcessed { _ in })
+                    self.sent(label)
+                }
                 self.logState("ready")
             case .failed(let error):
                 self.isReady = false
@@ -139,9 +159,10 @@ final class YeelightLink {
             return
         }
         guard let id = object["id"] as? Int else { return }
-        let result = object["result"]
+        let result = object["result"] ?? object["error"]
+        let reply = String(data: line, encoding: .utf8) ?? "unreadable reply"
         DispatchQueue.main.async {
-            self.onReply?(id, result)
+            self.onReply?(id, result, reply)
         }
     }
 
@@ -158,6 +179,20 @@ final class YeelightLink {
         DispatchQueue.main.async {
             self.onFailure?("\(label): \(message)")
         }
+    }
+
+    private func sent(_ label: String) {
+        let address = host
+        DispatchQueue.main.async { self.onSent?(label, address) }
+    }
+
+    private func skip(_ label: String, reason: String) {
+        DispatchQueue.main.async { self.onSkipped?(label, reason) }
+    }
+
+    private func discardPending(reason: String) {
+        for (_, label) in pending { skip(label, reason: reason) }
+        pending = []
     }
 }
 
