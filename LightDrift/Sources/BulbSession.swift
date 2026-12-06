@@ -7,6 +7,8 @@ final class BulbSession: ObservableObject, Identifiable {
     @Published private(set) var isReachable = false
     @Published private(set) var statusText = "Not checked yet"
     @Published private(set) var lastHeardAt = Date()
+    @Published private(set) var actualPower: Bool? = nil
+    @Published private(set) var intendedPower: Bool? = nil
 
     var onLost: ((BulbSession) -> Void)?
     var onBack: ((BulbSession) -> Void)?
@@ -51,11 +53,13 @@ final class BulbSession: ObservableObject, Identifiable {
     private var lastYeelightState = ""
     private var lastColorLogAt = Date.distantPast
     private var commandNames: [Int: String] = [:]
+    private var powerIntentAt: Date?
 
     var kind: BulbKind { device.kind }
     var address: String { device.address }
     var displayName: String { device.name }
     var mac: String? { device.mac }
+    var displayedPower: Bool? { isReachable ? (intendedPower ?? actualPower) : nil }
 
     init(device: BulbDevice) {
         self.id = device.id
@@ -172,6 +176,9 @@ final class BulbSession: ObservableObject, Identifiable {
     }
 
     func powerOff() {
+        intendedPower = false
+        powerIntentAt = Date()
+        lastProbeAt = .distantPast
         heldOff = true
         holdReported = false
         sceneRunning = false
@@ -188,6 +195,9 @@ final class BulbSession: ObservableObject, Identifiable {
     func releaseHold() { heldOff = false; holdReported = false }
 
     func powerOn() {
+        intendedPower = true
+        powerIntentAt = Date()
+        lastProbeAt = .distantPast
         releaseHold()
         if device.kind == .wiz {
             wiz?.send(BulbCommand.on(), label: "on")
@@ -258,8 +268,6 @@ final class BulbSession: ObservableObject, Identifiable {
         let due: Bool
         if !isReachable {
             due = now.timeIntervalSince(lastProbeAt) >= 3.0
-        } else if sceneRunning {
-            due = now.timeIntervalSince(lastHeardAt) >= 3.0
         } else {
             due = now.timeIntervalSince(lastProbeAt) >= 5.0
         }
@@ -292,6 +300,10 @@ final class BulbSession: ObservableObject, Identifiable {
             if result["state"] != nil {
                 let state = "state \(result["state"] ?? "?") r \(result["r"] ?? "?") g \(result["g"] ?? "?") b \(result["b"] ?? "?") dimming \(result["dimming"] ?? "?")"
                 if state != lastWizState { lastWizState = state; log(state) }
+                let method = object["method"] as? String
+                if method == "getPilot" || (method == nil && probeOutstanding) {
+                    if let power = result["state"] as? Bool { recordActualPower(power) }
+                }
             }
             captureMac(from: object)
         }
@@ -377,6 +389,8 @@ final class BulbSession: ObservableObject, Identifiable {
         if id == statusID, let values = result as? [String], values.count >= 3 {
             let state = "power \(values[0]) rgb \(values[1]) bright \(values[2])"
             if state != lastYeelightState { lastYeelightState = state; log(state) }
+            if values[0] == "on" { recordActualPower(true) }
+            if values[0] == "off" { recordActualPower(false) }
         }
         noteHeard()
     }
@@ -410,6 +424,14 @@ final class BulbSession: ObservableObject, Identifiable {
             log("bulb back after \(missed) missed checks")
             onBack?(self)
             if device.kind == .yeelight && sceneRunning && !flowUnsupported { scheduleFlow() }
+        }
+    }
+
+    private func recordActualPower(_ power: Bool) {
+        actualPower = power
+        if let intentAt = powerIntentAt, lastProbeAt >= intentAt {
+            intendedPower = nil
+            powerIntentAt = nil
         }
     }
 

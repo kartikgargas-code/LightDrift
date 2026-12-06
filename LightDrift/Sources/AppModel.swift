@@ -267,19 +267,56 @@ final class AppModel: ObservableObject {
     func setFollowsMain(_ id: UUID, _ follows: Bool) {
         guard let index = settings.bulbs.firstIndex(where: { $0.id == id }) else { return }
         settings.bulbs[index].followsMain = follows
-        Log.line("\(settings.bulbs[index].name): follows \(follows ? "Main control" : "Own color")")
+        Log.line("\(settings.bulbs[index].name): follows \(follows ? "Main control" : "Own colors")")
     }
 
     var mainColorBinding: Binding<Color> {
         Binding(get: { self.settings.mainColor.color }, set: { self.settings.mainColor.update(from: $0) })
     }
 
-    func ownColorBinding(for id: UUID) -> Binding<Color> {
+    func ownColorBinding(for id: UUID, colorID: UUID) -> Binding<Color> {
         Binding(
-            get: { self.settings.bulbs.first(where: { $0.id == id })?.ownColor.color ?? .white },
+            get: { self.settings.bulbs.first(where: { $0.id == id })?.ownColors.first(where: { $0.id == colorID })?.color ?? .white },
             set: { color in
+                guard let bulbIndex = self.settings.bulbs.firstIndex(where: { $0.id == id }),
+                      let colorIndex = self.settings.bulbs[bulbIndex].ownColors.firstIndex(where: { $0.id == colorID }) else { return }
+                self.settings.bulbs[bulbIndex].ownColors[colorIndex].update(from: color)
+            }
+        )
+    }
+
+    func addOwnColor(for id: UUID) {
+        guard let index = settings.bulbs.firstIndex(where: { $0.id == id }), settings.bulbs[index].ownColors.count < 12 else { return }
+        let last = settings.bulbs[index].ownColors.last
+        settings.bulbs[index].ownColors.append(BulbColor(red: last?.red ?? 255, green: last?.green ?? 0, blue: last?.blue ?? 0))
+    }
+
+    func deleteOwnColors(for id: UUID, at offsets: IndexSet) {
+        guard let index = settings.bulbs.firstIndex(where: { $0.id == id }) else { return }
+        settings.bulbs[index].ownColors.remove(atOffsets: offsets)
+    }
+
+    func moveOwnColors(for id: UUID, from source: IndexSet, to destination: Int) {
+        guard let index = settings.bulbs.firstIndex(where: { $0.id == id }) else { return }
+        settings.bulbs[index].ownColors.move(fromOffsets: source, toOffset: destination)
+    }
+
+    func ownStyleBinding(for id: UUID) -> Binding<ColorStyle> {
+        Binding(
+            get: { self.settings.bulbs.first(where: { $0.id == id })?.ownStyle ?? .fade },
+            set: { style in
                 guard let index = self.settings.bulbs.firstIndex(where: { $0.id == id }) else { return }
-                self.settings.bulbs[index].ownColor.update(from: color)
+                self.settings.bulbs[index].ownStyle = style
+            }
+        )
+    }
+
+    func ownSpeedBinding(for id: UUID) -> Binding<Double> {
+        Binding(
+            get: { self.settings.bulbs.first(where: { $0.id == id })?.ownSpeed ?? 10 },
+            set: { value in
+                guard let index = self.settings.bulbs.firstIndex(where: { $0.id == id }) else { return }
+                self.settings.bulbs[index].ownSpeed = value
             }
         )
     }
@@ -296,9 +333,10 @@ final class AppModel: ObservableObject {
 
     // MARK: - Colors
 
-    func addColor(_ color: BulbColor) {
+    func addColor() {
         guard settings.colors.count < 12 else { return }
-        settings.colors.append(color)
+        let last = settings.colors.last
+        settings.colors.append(BulbColor(red: last?.red ?? 255, green: last?.green ?? 0, blue: last?.blue ?? 0))
     }
 
     func deleteColors(at offsets: IndexSet) {
@@ -485,13 +523,14 @@ final class AppModel: ObservableObject {
     private func syncSceneToSessions() {
         for session in sessions {
             guard let bulb = settings.bulbs.first(where: { $0.id == session.id }) else { continue }
-            let solid = !bulb.followsMain || settings.mode == .oneColor
-            let active = solid || isRunning || manuallyRunningBulbs.contains(session.id)
+            let bulbColors = bulb.followsMain ? (settings.mode == .scene ? settings.colors : [settings.mainColor]) : bulb.ownColors
+            let solid = bulb.followsMain ? settings.mode == .oneColor : bulbColors.count == 1
+            let active = !bulbColors.isEmpty && (!bulb.followsMain || settings.mode == .oneColor || isRunning || manuallyRunningBulbs.contains(session.id))
             session.setScene(
                 active: active,
-                colors: bulb.followsMain ? (settings.mode == .scene ? settings.colors : [settings.mainColor]) : [bulb.ownColor],
-                style: solid ? .jump : settings.style,
-                speed: solid ? 60 : settings.speed,
+                colors: bulbColors,
+                style: bulb.followsMain ? (solid ? .jump : settings.style) : (solid ? .fade : bulb.ownStyle),
+                speed: bulb.followsMain ? (solid ? 60 : settings.speed) : bulb.ownSpeed,
                 brightness: bulb.followsMain ? settings.brightness : bulb.ownBrightness,
                 solid: solid,
                 clockStart: driverClockStart
@@ -624,7 +663,8 @@ final class AppModel: ObservableObject {
         guard !audioInterrupted else { return }
         let wizNeedsApp = settings.bulbs.contains { bulb in
             guard bulb.kind == .wiz, !bulb.isHeldOff else { return false }
-            return !bulb.followsMain || settings.mode == .oneColor || isRunning || manuallyRunningBulbs.contains(bulb.id)
+            if !bulb.followsMain { return !bulb.ownColors.isEmpty }
+            return settings.mode == .oneColor || isRunning || manuallyRunningBulbs.contains(bulb.id)
         }
         let resumeNeedsApp = settings.resumeLastScene && settings.runIntent == .runningScene
         let shouldPlay = wizNeedsApp || resumeNeedsApp || (settings.keepRunningInBackground && isRunning)

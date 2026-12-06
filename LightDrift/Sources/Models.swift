@@ -110,6 +110,9 @@ struct BulbDevice: Codable, Identifiable, Equatable {
     var mac: String?
     var followsMain = true
     var ownColor = BulbColor(red: 255, green: 214, blue: 170)
+    var ownColors = [BulbColor(red: 255, green: 214, blue: 170)]
+    var ownStyle: ColorStyle = .fade
+    var ownSpeed: Double = 10
     var ownBrightness: Double = 100
     var isHeldOff = false
 
@@ -123,7 +126,7 @@ struct BulbDevice: Codable, Identifiable, Equatable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, name, address, kind, isInScene, mac, followsMain, ownColor, ownBrightness, isHeldOff
+        case id, name, address, kind, isInScene, mac, followsMain, ownColor, ownColors, ownStyle, ownSpeed, ownBrightness, isHeldOff
     }
 
     init(from decoder: Decoder) throws {
@@ -136,6 +139,9 @@ struct BulbDevice: Codable, Identifiable, Equatable {
         mac = try values.decodeIfPresent(String.self, forKey: .mac)
         followsMain = try values.decodeIfPresent(Bool.self, forKey: .followsMain) ?? isInScene
         ownColor = try values.decodeIfPresent(BulbColor.self, forKey: .ownColor) ?? BulbColor(red: 255, green: 214, blue: 170)
+        ownColors = try values.decodeIfPresent([BulbColor].self, forKey: .ownColors) ?? [ownColor]
+        ownStyle = try values.decodeIfPresent(ColorStyle.self, forKey: .ownStyle) ?? .fade
+        ownSpeed = try values.decodeIfPresent(Double.self, forKey: .ownSpeed) ?? 10
         ownBrightness = try values.decodeIfPresent(Double.self, forKey: .ownBrightness) ?? 100
         isHeldOff = try values.decodeIfPresent(Bool.self, forKey: .isHeldOff) ?? false
     }

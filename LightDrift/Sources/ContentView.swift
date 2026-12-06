@@ -10,6 +10,7 @@ struct ContentView: View {
         NavigationStack {
             List {
                 buildLine
+                bulbSection
                 statusSection
                 modeSection
                 powerSection
@@ -21,7 +22,6 @@ struct ContentView: View {
                     colorSection
                     sceneSection
                 }
-                bulbSection
                 backgroundSection
                 logSection
             }
@@ -187,7 +187,7 @@ struct ContentView: View {
 
             if model.settings.colors.count < 12 {
                 Button {
-                    model.addColor(BulbColor(red: 255, green: 255, blue: 255))
+                    model.addColor()
                 } label: {
                     Label("Add a color", systemImage: "plus.circle")
                 }
