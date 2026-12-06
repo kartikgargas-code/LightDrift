@@ -281,7 +281,7 @@ struct ContentView: View {
             )
 
             Button(role: .destructive) {
-                model.turnOff()
+                model.turnOff(source: "Stop")
             } label: {
                 Text("Stop")
             }
