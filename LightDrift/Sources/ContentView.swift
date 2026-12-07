@@ -9,7 +9,47 @@ struct ContentView: View {
     @State private var accent: Color = .accentColor
     @State private var textSize: TextSizeChoice = .medium
 
+    // Measured once per layout so the app can log what the screen really has room for.
+    @State private var screenHeight: CGFloat = 0
+    @State private var contentHeight: CGFloat = 0
+    @State private var panelHeight: CGFloat = 0
+    @State private var tabBarHeight: CGFloat = 0
+    @State private var safeBottom: CGFloat = 0
+    @State private var loggedLayout = ""
+
     var body: some View {
+        // Content takes the remaining room, the control panel keeps its own height, then the tab bar.
+        VStack(spacing: 0) {
+            contentArea
+
+            if tab == .main {
+                MainControlPanel(model: model)
+                    .background(HeightProbe { panelHeight = $0 })
+            }
+
+            TabBar(selection: $tab)
+                .background(HeightProbe { tabBarHeight = $0 })
+        }
+        .environment(\.appAccent, accent)
+        .environment(\.textScale, textSize.scale)
+        .tint(accent)
+        .dynamicTypeSize(textSize.dynamicType)
+        .onAppear {
+            accent = model.settings.accentColor.color
+            textSize = model.settings.textSize
+            readWindowMetrics()
+            logLayout()
+        }
+        .onChange(of: layoutKey) { _, _ in logLayout() }
+        .onReceive(model.$settings.map { (settings: AppSettings) -> Color in settings.accentColor.color }.removeDuplicates()) { color in
+            accent = color
+        }
+        .onReceive(model.$settings.map { (settings: AppSettings) -> TextSizeChoice in settings.textSize }.removeDuplicates()) { size in
+            textSize = size
+        }
+    }
+
+    private var contentArea: some View {
         Group {
             switch tab {
             case .bulbs:
@@ -20,23 +60,47 @@ struct ContentView: View {
                 SettingsTab(model: model)
             }
         }
-        .safeAreaInset(edge: .bottom, spacing: 0) {
-            TabBar(selection: $tab)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(HeightProbe { contentHeight = $0 })
+    }
+
+    private var layoutKey: String {
+        "\(Int(screenHeight))|\(Int(contentHeight))|\(Int(panelHeight))|\(Int(tabBarHeight))|\(Int(safeBottom))"
+    }
+
+    private func readWindowMetrics() {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let scene = scenes.first { $0.activationState == .foregroundActive } ?? scenes.first
+        let window = scene?.windows.first { $0.isKeyWindow } ?? scene?.windows.first
+        if let window = window {
+            screenHeight = window.bounds.height
+            safeBottom = window.safeAreaInsets.bottom
+        } else if let screen = scene?.screen {
+            screenHeight = screen.bounds.height
         }
-        .environment(\.appAccent, accent)
-        .environment(\.textScale, textSize.scale)
-        .tint(accent)
-        .dynamicTypeSize(textSize.dynamicType)
-        .onAppear {
-            accent = model.settings.accentColor.color
-            textSize = model.settings.textSize
+    }
+
+    private func logLayout() {
+        if screenHeight <= 0 { readWindowMetrics() }
+        guard screenHeight > 0, tabBarHeight > 0 else { return }
+        let line = "layout: screen H=\(Int(screenHeight)), content H=\(Int(contentHeight)), panel H=\(Int(panelHeight)), tab bar H=\(Int(tabBarHeight)), safe bottom=\(Int(safeBottom))"
+        guard line != loggedLayout else { return }
+        loggedLayout = line
+        Log.line(line)
+    }
+}
+
+/// Reports the height of whatever it is attached to, so the layout line reflects the real screen.
+struct HeightProbe: View {
+    let onChange: (CGFloat) -> Void
+
+    var body: some View {
+        GeometryReader { geo in
+            Color.clear
+                .onAppear { onChange(geo.size.height) }
+                .onChange(of: geo.size.height) { _, newHeight in onChange(newHeight) }
         }
-        .onReceive(model.$settings.map { (settings: AppSettings) -> Color in settings.accentColor.color }.removeDuplicates()) { color in
-            accent = color
-        }
-        .onReceive(model.$settings.map { (settings: AppSettings) -> TextSizeChoice in settings.textSize }.removeDuplicates()) { size in
-            textSize = size
-        }
+        .allowsHitTesting(false)
     }
 }
 
@@ -85,7 +149,6 @@ struct TabBar: View {
         .padding(.top, 8)
         .padding(.bottom, 4)
         .background(.bar)
-        .overlay(alignment: .top) { Divider() }
     }
 
     private func tabButton(_ item: AppTab) -> some View {
@@ -114,6 +177,34 @@ struct TabBar: View {
     }
 }
 
+/// A rounded card that stands in for a grouped list section inside a LazyVStack.
+struct SectionCard<Content: View>: View {
+    let title: String?
+    private let content: Content
+
+    init(title: String? = nil, @ViewBuilder content: () -> Content) {
+        self.title = title
+        self.content = content()
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if let title = title {
+                Text(title)
+                    .font(.footnote.weight(.semibold))
+                    .foregroundColor(.secondary)
+            }
+            content
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .fill(Color(UIColor.secondarySystemGroupedBackground))
+        )
+    }
+}
+
 /// A small clear row that gives every list enough room to scroll its last item clear of the fixed panel and tab bar.
 struct ListBottomSpacer: View {
     var height: CGFloat = 28
@@ -133,66 +224,61 @@ struct BulbsTab: View {
 
     var body: some View {
         NavigationStack {
-            List {
-                buildLine
-                allPowerSection
-                bulbSection
-                Section {
-                    ListBottomSpacer()
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 14) {
+                    buildLine
+                    allPowerSection
+                    bulbSection
                 }
+                .padding(.horizontal, 16)
+                .padding(.top, 8)
+                .padding(.bottom, 28)
             }
-            .listStyle(.insetGrouped)
             .navigationTitle("Bulbs")
-            .toolbar {
-                ToolbarItem(placement: .navigationBarTrailing) {
-                    EditButton()
-                }
-            }
         }
     }
 
     private var buildLine: some View {
-        Section {
-            HStack {
-                Spacer()
-                Text(BuildInfo.label)
-                    .font(.caption)
-                    .foregroundColor(.secondary)
-                Spacer()
-            }
-            .listRowSeparator(.hidden)
-            .listRowBackground(Color.clear)
+        HStack {
+            Spacer()
+            Text(BuildInfo.label)
+                .font(.caption)
+                .foregroundColor(.secondary)
+            Spacer()
         }
     }
 
     private var allPowerSection: some View {
-        Section {
-            HStack {
-                Button("All on") { model.allOn() }
-                    .buttonStyle(.borderedProminent)
-                Spacer()
-                Button("All off", role: .destructive) { model.turnOff(source: "All off") }
-                    .buttonStyle(.bordered)
-            }
-            .listRowSeparator(.hidden)
+        HStack {
+            Button("All on") { model.allOn() }
+                .buttonStyle(.borderedProminent)
+            Spacer()
+            Button("All off", role: .destructive) { model.turnOff(source: "All off") }
+                .buttonStyle(.bordered)
         }
     }
 
     private var bulbSection: some View {
-        Section {
-            ForEach(model.settings.bulbs) { bulb in
-                BulbRow(model: model, bulb: bulb)
-            }
-            .onDelete { offsets in
-                model.deleteBulbs(at: offsets)
-            }
-        } header: {
-            HStack {
-                Text("Bulbs")
-                Spacer()
-                Text("\(model.settings.bulbs.count) of 6")
-                    .font(.caption)
+        SectionCard(title: "Bulbs · \(model.settings.bulbs.count) of 6") {
+            if model.settings.bulbs.isEmpty {
+                Text("No bulbs yet. Add one in Settings.")
                     .foregroundColor(.secondary)
+            }
+
+            ForEach(Array(model.settings.bulbs.enumerated()), id: \.element.id) { index, bulb in
+                VStack(spacing: 0) {
+                    if index > 0 {
+                        Divider().padding(.vertical, 4)
+                    }
+                    BulbRow(model: model, bulb: bulb)
+                        .contextMenu {
+                            Button(role: .destructive) {
+                                model.deleteBulbs(at: IndexSet(integer: index))
+                            } label: {
+                                Label("Delete", systemImage: "trash")
+                            }
+                        }
+                }
             }
         }
     }
@@ -207,30 +293,23 @@ struct MainTab: View {
 
     var body: some View {
         NavigationStack {
-            List {
-                modeSection
-                if model.settings.mode == .oneColor {
-                    oneColorSection
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 14) {
+                    modeSection
+                    if model.settings.mode == .oneColor {
+                        oneColorSection
+                    }
+                    if model.settings.mode == .scene {
+                        styleSection
+                        colorSection
+                        sceneSection
+                    }
                 }
-                if model.settings.mode == .scene {
-                    styleSection
-                    colorSection
-                    sceneSection
-                }
-                Section {
-                    ListBottomSpacer()
-                }
+                .padding(.horizontal, 16)
+                .padding(.top, 8)
+                .padding(.bottom, 28)
             }
-            .listStyle(.insetGrouped)
             .navigationTitle("Main")
-            .toolbar {
-                ToolbarItem(placement: .navigationBarTrailing) {
-                    EditButton()
-                }
-            }
-            .safeAreaInset(edge: .bottom, spacing: 0) {
-                MainControlPanel(model: model)
-            }
             .alert("Name this scene", isPresented: $showSceneNamePrompt) {
                 TextField("Scene name", text: $newSceneName)
                 Button("Save") {
@@ -245,7 +324,7 @@ struct MainTab: View {
     }
 
     private var modeSection: some View {
-        Section("Mode") {
+        SectionCard(title: "Mode") {
             Picker("Mode", selection: Binding(
                 get: { model.settings.mode },
                 set: { model.setMode($0) }
@@ -253,29 +332,28 @@ struct MainTab: View {
                 ForEach(ControlMode.allCases) { mode in Text(mode.label).tag(mode) }
             }
             .pickerStyle(.segmented)
+            .labelsHidden()
         }
     }
 
     private var oneColorSection: some View {
-        Section("One color") {
+        SectionCard(title: "One color") {
             ColorPicker("Color", selection: model.mainColorBinding, supportsOpacity: false)
                 .font(.title3)
         }
     }
 
     private var styleSection: some View {
-        Section {
+        SectionCard(title: "Style") {
             StyleSelector(style: Binding(
                 get: { model.settings.style },
                 set: { model.settings.style = $0 }
             ))
-        } header: {
-            Text("Style")
         }
     }
 
     private var colorSection: some View {
-        Section {
+        SectionCard(title: "Colors · \(model.settings.colors.count) of 12") {
             ColorGrid(
                 colors: model.settings.colors,
                 maxCount: 12,
@@ -286,31 +364,30 @@ struct MainTab: View {
                 onMoveRight: { model.moveColor(id: $0, by: 1) },
                 onDelete: { model.deleteColor(id: $0) }
             )
-            .listRowInsets(EdgeInsets(top: 12, leading: 16, bottom: 12, trailing: 16))
-            .listRowSeparator(.hidden)
-        } header: {
-            HStack {
-                Text("Colors")
-                Spacer()
-                Text("\(model.settings.colors.count) of 12")
-                    .font(.caption)
-                    .foregroundColor(.secondary)
-            }
         }
     }
 
     private var sceneSection: some View {
-        Section {
+        SectionCard(title: "Scenes · \(model.settings.scenes.count) of 10") {
             if model.settings.scenes.isEmpty {
                 Text("No saved scenes yet.")
                     .foregroundColor(.secondary)
             }
 
-            ForEach(model.settings.scenes) { scene in
-                SceneRow(model: model, scene: scene)
-            }
-            .onDelete { offsets in
-                model.deleteScenes(at: offsets)
+            ForEach(Array(model.settings.scenes.enumerated()), id: \.element.id) { index, scene in
+                VStack(spacing: 0) {
+                    if index > 0 {
+                        Divider().padding(.vertical, 4)
+                    }
+                    SceneRow(model: model, scene: scene)
+                        .contextMenu {
+                            Button(role: .destructive) {
+                                model.deleteScenes(at: IndexSet(integer: index))
+                            } label: {
+                                Label("Delete", systemImage: "trash")
+                            }
+                        }
+                }
             }
 
             Button {
@@ -320,45 +397,17 @@ struct MainTab: View {
                 Label("Save this look as a scene", systemImage: "square.and.arrow.down")
             }
             .disabled(model.settings.scenes.count >= 10)
-        } header: {
-            HStack {
-                Text("Scenes")
-                Spacer()
-                Text("\(model.settings.scenes.count) of 10")
-                    .font(.caption)
-                    .foregroundColor(.secondary)
-            }
         }
     }
 }
 
-/// The fixed strip that sits above the tab bar, so both wheels are always on screen and never inside the scrolling list.
+/// The fixed strip that sits between the scrolling content and the tab bar, at its own natural height.
 struct MainControlPanel: View {
     @ObservedObject var model: AppModel
 
     var body: some View {
-        VStack(spacing: 8) {
-            HStack(spacing: 10) {
-                Button {
-                    model.turnOn()
-                } label: {
-                    Text("Start")
-                        .font(.headline)
-                        .frame(maxWidth: .infinity, minHeight: 48)
-                }
-                .buttonStyle(.borderedProminent)
-                .disabled(model.settings.colors.isEmpty)
-
-                Button {
-                    model.stopMainScene()
-                } label: {
-                    Text("Stop")
-                        .font(.headline)
-                        .frame(maxWidth: .infinity, minHeight: 48)
-                }
-                .buttonStyle(.bordered)
-                .disabled(!model.canStopScene)
-            }
+        VStack(spacing: 4) {
+            powerRow
 
             ValueWheel(
                 title: "Brightness",
@@ -376,11 +425,36 @@ struct MainControlPanel: View {
                 onChange: { model.settings.speed = $0 }
             )
         }
-        .padding(.horizontal, 16)
-        .padding(.top, 8)
+        .padding(.horizontal, 12)
+        .padding(.top, 6)
         .padding(.bottom, 6)
         .background(.bar)
-        .overlay(alignment: .top) { Divider() }
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private var powerRow: some View {
+        HStack(spacing: 10) {
+            Button {
+                model.turnOn()
+            } label: {
+                Text("Start")
+                    .font(.headline)
+                    .frame(maxWidth: .infinity, minHeight: 48)
+            }
+            .buttonStyle(.borderedProminent)
+            .disabled(model.settings.colors.isEmpty)
+
+            Button {
+                model.stopMainScene()
+            } label: {
+                Text("Stop")
+                    .font(.headline)
+                    .frame(maxWidth: .infinity, minHeight: 48)
+            }
+            .buttonStyle(.bordered)
+            .disabled(!model.canStopScene)
+        }
+        .frame(height: 48)
     }
 }
 
@@ -391,23 +465,24 @@ struct SettingsTab: View {
 
     var body: some View {
         NavigationStack {
-            List {
-                bulbsSection
-                accentSection
-                textSizeSection
-                backgroundSection
-                logSection
-                Section {
-                    ListBottomSpacer()
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 14) {
+                    bulbsSection
+                    accentSection
+                    textSizeSection
+                    backgroundSection
+                    logSection
                 }
+                .padding(.horizontal, 16)
+                .padding(.top, 8)
+                .padding(.bottom, 28)
             }
-            .listStyle(.insetGrouped)
             .navigationTitle("Settings")
         }
     }
 
     private var bulbsSection: some View {
-        Section {
+        SectionCard(title: "Bulbs") {
             if model.settings.bulbs.count < 6 {
                 NavigationLink {
                     AddBulbView(model: model)
@@ -421,24 +496,19 @@ struct SettingsTab: View {
             } label: {
                 Label("Find my bulb", systemImage: "wifi")
             }
-        } header: {
-            Text("Bulbs")
         }
     }
 
     private var accentSection: some View {
-        Section {
+        SectionCard(title: "Accent color") {
             AccentSquares(color: accentBinding)
-                .listRowInsets(EdgeInsets(top: 12, leading: 16, bottom: 12, trailing: 16))
 
             ColorPicker("Custom color", selection: accentBinding, supportsOpacity: false)
-        } header: {
-            Text("Accent color")
         }
     }
 
     private var textSizeSection: some View {
-        Section {
+        SectionCard {
             Picker("Text size", selection: Binding(
                 get: { model.settings.textSize },
                 set: { model.settings.textSize = $0 }
@@ -451,7 +521,7 @@ struct SettingsTab: View {
     }
 
     private var backgroundSection: some View {
-        Section {
+        SectionCard(title: "Background") {
             Toggle(
                 "Resume last scene",
                 isOn: Binding(
@@ -467,13 +537,11 @@ struct SettingsTab: View {
                     set: { model.settings.keepRunningInBackground = $0 }
                 )
             )
-        } header: {
-            Text("Background")
         }
     }
 
     private var logSection: some View {
-        Section {
+        SectionCard {
             NavigationLink {
                 LogView()
             } label: {

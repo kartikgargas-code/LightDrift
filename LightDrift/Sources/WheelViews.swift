@@ -1,8 +1,9 @@
 import SwiftUI
 import UIKit
 
-/// A horizontal ruler under a fixed centre marker.
-/// It keeps its own position so that a value update arriving from elsewhere can never restart or interrupt a drag.
+/// A horizontal ruler whose fixed centre marker points at the current value.
+/// All ticks are drawn in one canvas and only the visible window of them is drawn, so dragging stays smooth.
+/// A drag only changes this view's own state; the value is written to the model once the finger lifts.
 struct ValueWheel: View {
     let title: String
     let range: ClosedRange<Int>
@@ -12,12 +13,14 @@ struct ValueWheel: View {
 
     @Environment(\.appAccent) private var accent
     @Environment(\.textScale) private var textScale
-    @State private var position: Int?
     @State private var shown: Int
-    @State private var pending: Task<Void, Never>?
+    @State private var dragStart: Int?
+    @State private var dragStartValue = 0
+    @State private var lastHaptic = Date.distantPast
     @State private var haptics = UISelectionFeedbackGenerator()
 
     private let stepWidth: CGFloat = 18
+    private let rowHeight: CGFloat = 56
 
     init(title: String, range: ClosedRange<Int>, unit: String, value: Double, onChange: @escaping (Double) -> Void) {
         self.title = title
@@ -25,9 +28,7 @@ struct ValueWheel: View {
         self.unit = unit
         self.value = value
         self.onChange = onChange
-        let start = ValueWheel.snap(value, range: range)
-        self._shown = State(initialValue: start)
-        self._position = State(initialValue: start)
+        self._shown = State(initialValue: ValueWheel.snap(value, range: range))
     }
 
     private static func snap(_ raw: Double, range: ClosedRange<Int>) -> Int {
@@ -35,87 +36,117 @@ struct ValueWheel: View {
     }
 
     var body: some View {
-        VStack(spacing: 2) {
-            heading
+        HStack(spacing: 8) {
+            label
             ruler
+            reading
         }
-        .onChange(of: position) { _, newValue in
-            guard let newValue, newValue != shown else { return }
-            shown = newValue
-            haptics.selectionChanged()
-            scheduleCommit(newValue)
-        }
+        .frame(height: rowHeight)
+        .contentShape(Rectangle())
+        .gesture(drag)
         .onChange(of: value) { _, newValue in
-            // Ignore the echo of our own change, and never move the ruler while a drag is still settling.
-            guard pending == nil else { return }
+            guard dragStart == nil else { return }
             let snapped = ValueWheel.snap(newValue, range: range)
             guard snapped != shown else { return }
             shown = snapped
-            position = snapped
         }
-        .onAppear {
-            haptics.prepare()
+        .onAppear { haptics.prepare() }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(title)
+        .accessibilityValue("\(shown)\(unit)")
+        .accessibilityAdjustableAction { direction in
+            let next: Int
+            switch direction {
+            case .increment:
+                next = min(range.upperBound, shown + 1)
+            case .decrement:
+                next = max(range.lowerBound, shown - 1)
+            @unknown default:
+                return
+            }
+            guard next != shown else { return }
+            shown = next
+            onChange(Double(next))
         }
     }
 
-    private var heading: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 8) {
-            Text(title)
-                .font(.subheadline)
-                .foregroundColor(.secondary)
-                .lineLimit(1)
-            Spacer(minLength: 8)
-            Text("\(shown)\(unit)")
-                .font(.system(size: 22 * textScale, weight: .bold))
-                .monospacedDigit()
-        }
+    private var label: some View {
+        Text(title)
+            .font(.system(size: 15 * textScale, weight: .medium))
+            .foregroundColor(.secondary)
+            .lineLimit(2)
+            .minimumScaleFactor(0.7)
+            .frame(width: 104, alignment: .leading)
+    }
+
+    private var reading: some View {
+        Text("\(shown)\(unit)")
+            .font(.system(size: 22 * textScale, weight: .bold))
+            .monospacedDigit()
+            .lineLimit(1)
+            .minimumScaleFactor(0.7)
+            .frame(width: 76, alignment: .trailing)
     }
 
     private var ruler: some View {
-        GeometryReader { geo in
-            ScrollView(.horizontal, showsIndicators: false) {
-                LazyHStack(spacing: 0) {
-                    ForEach(Array(range), id: \.self) { tickValue in
-                        tick(for: tickValue)
-                            .frame(width: stepWidth)
-                    }
+        let current = shown
+        let lower = range.lowerBound
+        let upper = range.upperBound
+        let step = stepWidth
+        let tint = accent
+
+        return Canvas { context, size in
+            let middle = size.width / 2
+            let reach = Int((middle / step).rounded(.up)) + 1
+            let first = max(lower, current - reach)
+            let last = min(upper, current + reach)
+            guard first <= last else { return }
+
+            for tickValue in first...last {
+                let x = middle + CGFloat(tickValue - current) * step
+                guard x > -2, x < size.width + 2 else { continue }
+                let major = tickValue % 5 == 0
+                let height: CGFloat = major ? 28 : 16
+                let width: CGFloat = major ? 2 : 1
+                let rect = CGRect(x: x - width / 2, y: (size.height - height) / 2, width: width, height: height)
+                let shade = major ? Color.primary.opacity(0.5) : Color.secondary.opacity(0.3)
+                context.fill(Path(roundedRect: rect, cornerRadius: 1), with: .color(shade))
+            }
+
+            let marker = CGRect(x: middle - 1.5, y: (size.height - 46) / 2, width: 3, height: 46)
+            context.fill(Path(roundedRect: marker, cornerRadius: 1.5), with: .color(tint))
+        }
+        .frame(height: rowHeight)
+        .allowsHitTesting(false)
+    }
+
+    private var drag: some Gesture {
+        DragGesture(minimumDistance: 2)
+            .onChanged { gesture in
+                if dragStart == nil {
+                    dragStart = shown
+                    dragStartValue = shown
                 }
-                .scrollTargetLayout()
+                guard let start = dragStart else { return }
+                let steps = Int((gesture.translation.width / stepWidth).rounded())
+                let next = min(max(start - steps, range.lowerBound), range.upperBound)
+                guard next != shown else { return }
+                shown = next
+                hapticTick()
             }
-            .scrollIndicators(.hidden)
-            .contentMargins(.horizontal, max(0, (geo.size.width - stepWidth) / 2), for: .scrollContent)
-            .scrollTargetBehavior(.viewAligned)
-            .scrollPosition(id: $position, anchor: .center)
-            .overlay(alignment: .center) {
-                Capsule(style: .continuous)
-                    .fill(accent)
-                    .frame(width: 3, height: 46)
-                    .allowsHitTesting(false)
+            .onEnded { _ in
+                dragStart = nil
+                guard shown != dragStartValue else { return }
+                onChange(Double(shown))
             }
-            .contentShape(Rectangle())
-        }
-        .frame(height: 56)
     }
 
-    private func tick(for tickValue: Int) -> some View {
-        let major = tickValue % 5 == 0
-        return VStack(spacing: 0) {
-            Spacer(minLength: 0)
-            RoundedRectangle(cornerRadius: 1)
-                .fill(major ? Color.primary.opacity(0.5) : Color.secondary.opacity(0.3))
-                .frame(width: major ? 2 : 1, height: major ? 30 : 16)
-            Spacer(minLength: 0)
-        }
-    }
-
-    /// One short write after the wheel settles, so live updates never rebuild the screen mid-drag.
-    private func scheduleCommit(_ newValue: Int) {
-        pending?.cancel()
-        pending = Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(250))
-            if Task.isCancelled { return }
-            pending = nil
-            onChange(Double(newValue))
-        }
+    /// At most 20 ticks a second, so a fast drag never floods the haptic engine.
+    private func hapticTick() {
+        let now = Date()
+        guard now.timeIntervalSince(lastHaptic) >= 0.05 else { return }
+        lastHaptic = now
+        haptics.selectionChanged()
+        haptics.prepare()
     }
 }

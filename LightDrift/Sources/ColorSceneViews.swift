@@ -24,6 +24,12 @@ struct ColorGrid: View {
     let onMoveRight: (UUID) -> Void
     let onDelete: (UUID) -> Void
 
+    @State private var picking: PickedColor?
+
+    private struct PickedColor: Identifiable {
+        let id: UUID
+    }
+
     private var columns: [GridItem] {
         [GridItem(.adaptive(minimum: 64, maximum: 88), spacing: 12, alignment: .leading)]
     }
@@ -38,22 +44,20 @@ struct ColorGrid: View {
                 addTile
             }
         }
+        .sheet(item: $picking) { item in
+            SystemColorPicker(color: binding(item.id))
+        }
     }
 
-    /// One hidden-label picker sits over the square, so a tap opens the phone's own color picker straight away.
-    /// The long-press menu belongs to the square around it and never appears on a tap.
+    /// A plain button: a tap opens Apple's own color picker, the long press opens the menu.
     private func colorTile(_ color: BulbColor) -> some View {
-        ZStack {
+        Button {
+            picking = PickedColor(id: color.id)
+        } label: {
             ColorTile(color: color.color)
-
-            ColorPicker("", selection: binding(color.id), supportsOpacity: false)
-                .labelsHidden()
-                .scaleEffect(1.8)
-                .opacity(0.02)
-                .accessibilityLabel("Color")
-                .accessibilityHint("Opens the color picker")
         }
-        .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .buttonStyle(.plain)
+        .accessibilityHint("Opens the color picker")
         .contextMenu {
             Button {
                 onDuplicate(color.id)
@@ -99,6 +103,40 @@ struct ColorGrid: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel("Add a color")
+    }
+}
+
+/// Apple's own color picker, wrapped so a plain button can open it.
+/// Every change is written straight through, and its own close button dismisses it.
+struct SystemColorPicker: UIViewControllerRepresentable {
+    @Binding var color: Color
+
+    func makeUIViewController(context: Context) -> UIColorPickerViewController {
+        let picker = UIColorPickerViewController()
+        picker.supportsAlpha = false
+        picker.selectedColor = UIColor(color)
+        picker.delegate = context.coordinator
+        return picker
+    }
+
+    func updateUIViewController(_ picker: UIColorPickerViewController, context: Context) {
+        context.coordinator.color = $color
+    }
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(color: $color)
+    }
+
+    final class Coordinator: NSObject, UIColorPickerViewControllerDelegate {
+        var color: Binding<Color>
+
+        init(color: Binding<Color>) {
+            self.color = color
+        }
+
+        func colorPickerViewController(_ viewController: UIColorPickerViewController, didSelect color: UIColor, continuously: Bool) {
+            self.color.wrappedValue = Color(color)
+        }
     }
 }
 
