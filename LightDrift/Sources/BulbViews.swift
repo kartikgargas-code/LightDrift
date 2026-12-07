@@ -8,7 +8,7 @@ struct BulbRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             heading
-            powerControl
+            BulbPowerButton(model: model, live: model.live, bulb: bulb)
             FollowsControl(followsMain: Binding(
                 get: { bulb.followsMain },
                 set: { model.setFollowsMain(bulb.id, $0) }
@@ -48,7 +48,15 @@ struct BulbRow: View {
         }
     }
 
-    private var powerControl: some View {
+}
+
+/// The bulb's power button lives on its own so a live bulb update only redraws this small circle.
+struct BulbPowerButton: View {
+    @ObservedObject var model: AppModel
+    @ObservedObject var live: BulbLiveStatus
+    let bulb: BulbDevice
+
+    var body: some View {
         HStack(spacing: 12) {
             Button {
                 model.setBulbPower(bulb.id, on: nextPower)
@@ -95,6 +103,9 @@ struct BulbOwnColorsView: View {
                 styleSection(bulb)
                 speedSection(bulb)
                 brightnessSection(bulb)
+                Section {
+                    ListBottomSpacer()
+                }
             } else {
                 Text("Bulb removed")
             }
@@ -139,7 +150,11 @@ struct BulbOwnColorsView: View {
                 title: "Seconds",
                 range: 2...60,
                 unit: " sec",
-                value: model.ownSpeedBinding(for: id)
+                value: bulb.ownSpeed,
+                onChange: { newValue in
+                    var speed = model.ownSpeedBinding(for: id)
+                    speed.wrappedValue = newValue
+                }
             )
         }
     }
@@ -150,7 +165,11 @@ struct BulbOwnColorsView: View {
                 title: "Percent",
                 range: 1...100,
                 unit: "%",
-                value: model.ownBrightnessBinding(for: id)
+                value: bulb.ownBrightness,
+                onChange: { newValue in
+                    var brightness = model.ownBrightnessBinding(for: id)
+                    brightness.wrappedValue = newValue
+                }
             )
         }
     }

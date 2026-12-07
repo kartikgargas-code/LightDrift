@@ -3,7 +3,17 @@ import Foundation
 import SwiftUI
 import UIKit
 
+/// Carries the fast-changing per-bulb live state (answering, on/off) without republishing the whole app model.
+/// Only the small power control listens to it, so scrolling screens are never rebuilt while a bulb reports in.
+final class BulbLiveStatus: ObservableObject {
+    func refresh() {
+        objectWillChange.send()
+    }
+}
+
 final class AppModel: ObservableObject {
+    let live = BulbLiveStatus()
+
     @Published var settings: AppSettings {
         didSet { settingsChanged() }
     }
@@ -574,7 +584,7 @@ final class AppModel: ObservableObject {
         session.objectWillChange
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in
-                self?.objectWillChange.send()
+                self?.live.refresh()
             }
             .store(in: &cancellables)
     }

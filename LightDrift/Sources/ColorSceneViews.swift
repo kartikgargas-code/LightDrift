@@ -24,8 +24,6 @@ struct ColorGrid: View {
     let onMoveRight: (UUID) -> Void
     let onDelete: (UUID) -> Void
 
-    @State private var editing: BulbColor?
-
     private var columns: [GridItem] {
         [GridItem(.adaptive(minimum: 64, maximum: 88), spacing: 12, alignment: .leading)]
     }
@@ -33,80 +31,74 @@ struct ColorGrid: View {
     var body: some View {
         LazyVGrid(columns: columns, alignment: .leading, spacing: 12) {
             ForEach(colors) { color in
-                ColorTile(color: color.color)
-                    .onTapGesture { editing = color }
-                    .contextMenu {
-                        Button {
-                            onDuplicate(color.id)
-                        } label: {
-                            Label("Duplicate", systemImage: "plus.square.on.square")
-                        }
-
-                        Button {
-                            onMoveLeft(color.id)
-                        } label: {
-                            Label("Move left", systemImage: "arrow.left")
-                        }
-                        .disabled(colors.first?.id == color.id)
-
-                        Button {
-                            onMoveRight(color.id)
-                        } label: {
-                            Label("Move right", systemImage: "arrow.right")
-                        }
-                        .disabled(colors.last?.id == color.id)
-
-                        Button(role: .destructive) {
-                            onDelete(color.id)
-                        } label: {
-                            Label("Delete", systemImage: "trash")
-                        }
-                    }
-                    .accessibilityHint("Opens the color picker")
+                colorTile(color)
             }
 
             if colors.count < maxCount {
-                Button {
-                    onAdd()
-                } label: {
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .fill(Color(UIColor.secondarySystemBackground))
-                        .aspectRatio(1, contentMode: .fit)
-                        .frame(maxWidth: .infinity)
-                        .overlay {
-                            Image(systemName: "plus")
-                                .font(.title2.weight(.semibold))
-                                .foregroundColor(.secondary)
-                        }
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Add a color")
+                addTile
             }
         }
-        .sheet(item: $editing) { chosen in
-            ColorPickerSheet(title: "Pick a color", binding: binding(chosen.id))
+    }
+
+    /// One hidden-label picker sits over the square, so a tap opens the phone's own color picker straight away.
+    /// The long-press menu belongs to the square around it and never appears on a tap.
+    private func colorTile(_ color: BulbColor) -> some View {
+        ZStack {
+            ColorTile(color: color.color)
+
+            ColorPicker("", selection: binding(color.id), supportsOpacity: false)
+                .labelsHidden()
+                .scaleEffect(1.8)
+                .opacity(0.02)
+                .accessibilityLabel("Color")
+                .accessibilityHint("Opens the color picker")
+        }
+        .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .contextMenu {
+            Button {
+                onDuplicate(color.id)
+            } label: {
+                Label("Duplicate", systemImage: "plus.square.on.square")
+            }
+
+            Button {
+                onMoveLeft(color.id)
+            } label: {
+                Label("Move left", systemImage: "arrow.left")
+            }
+            .disabled(colors.first?.id == color.id)
+
+            Button {
+                onMoveRight(color.id)
+            } label: {
+                Label("Move right", systemImage: "arrow.right")
+            }
+            .disabled(colors.last?.id == color.id)
+
+            Button(role: .destructive) {
+                onDelete(color.id)
+            } label: {
+                Label("Delete", systemImage: "trash")
+            }
         }
     }
-}
 
-struct ColorPickerSheet: View {
-    let title: String
-    let binding: Binding<Color>
-    @Environment(\.dismiss) private var dismiss
-
-    var body: some View {
-        VStack(spacing: 22) {
-            Text(title)
-                .font(.title3.bold())
-
-            ColorPicker("Color", selection: binding, supportsOpacity: false)
-                .font(.title3)
-
-            Button("Done") { dismiss() }
-                .buttonStyle(.borderedProminent)
+    private var addTile: some View {
+        Button {
+            onAdd()
+        } label: {
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .fill(Color(UIColor.secondarySystemBackground))
+                .aspectRatio(1, contentMode: .fit)
+                .frame(maxWidth: .infinity)
+                .overlay {
+                    Image(systemName: "plus")
+                        .font(.title2.weight(.semibold))
+                        .foregroundColor(.secondary)
+                }
         }
-        .padding(24)
-        .presentationDetents([.height(230)])
+        .buttonStyle(.plain)
+        .accessibilityLabel("Add a color")
     }
 }
 

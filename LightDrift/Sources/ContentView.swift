@@ -5,6 +5,9 @@ struct ContentView: View {
     @StateObject private var model = AppModel()
     @State private var tab: AppTab = .main
 
+    // Kept as plain state so this screen does not rebuild on every live bulb update.
+    @State private var accent: Color = .accentColor
+
     var body: some View {
         Group {
             switch tab {
@@ -19,8 +22,14 @@ struct ContentView: View {
         .safeAreaInset(edge: .bottom, spacing: 0) {
             TabBar(selection: $tab)
         }
-        .environment(\.appAccent, model.settings.accentColor.color)
-        .tint(model.settings.accentColor.color)
+        .environment(\.appAccent, accent)
+        .tint(accent)
+        .onAppear {
+            accent = model.settings.accentColor.color
+        }
+        .onReceive(model.$settings.map { (settings: AppSettings) -> Color in settings.accentColor.color }.removeDuplicates()) { color in
+            accent = color
+        }
     }
 }
 
@@ -97,6 +106,18 @@ struct TabBar: View {
     }
 }
 
+/// A small clear row that gives every list enough room to scroll its last item clear of the fixed panel and tab bar.
+struct ListBottomSpacer: View {
+    var height: CGFloat = 28
+
+    var body: some View {
+        Color.clear
+            .frame(height: height)
+            .listRowBackground(Color.clear)
+            .listRowSeparator(.hidden)
+    }
+}
+
 // MARK: - Bulbs tab
 
 struct BulbsTab: View {
@@ -108,6 +129,9 @@ struct BulbsTab: View {
                 buildLine
                 allPowerSection
                 bulbSection
+                Section {
+                    ListBottomSpacer()
+                }
             }
             .listStyle(.insetGrouped)
             .navigationTitle("Bulbs")
@@ -187,6 +211,9 @@ struct MainTab: View {
                     colorSection
                     sceneSection
                 }
+                Section {
+                    ListBottomSpacer()
+                }
             }
             .listStyle(.insetGrouped)
             .navigationTitle("Main")
@@ -196,7 +223,7 @@ struct MainTab: View {
                 }
             }
             .safeAreaInset(edge: .bottom, spacing: 0) {
-                controlPanel
+                MainControlPanel(model: model)
             }
             .alert("Name this scene", isPresented: $showSceneNamePrompt) {
                 TextField("Scene name", text: $newSceneName)
@@ -209,57 +236,6 @@ struct MainTab: View {
                 }
             }
         }
-    }
-
-    private var controlPanel: some View {
-        VStack(spacing: 10) {
-            HStack(spacing: 10) {
-                Button {
-                    model.turnOn()
-                } label: {
-                    Text("Start")
-                        .font(.headline)
-                        .frame(maxWidth: .infinity, minHeight: 46)
-                }
-                .buttonStyle(.borderedProminent)
-                .disabled(model.settings.colors.isEmpty)
-
-                Button {
-                    model.stopMainScene()
-                } label: {
-                    Text("Stop")
-                        .font(.headline)
-                        .frame(maxWidth: .infinity, minHeight: 46)
-                }
-                .buttonStyle(.bordered)
-                .disabled(!model.canStopScene)
-            }
-
-            ValueWheel(
-                title: "Brightness",
-                range: 1...100,
-                unit: "%",
-                value: Binding(
-                    get: { model.settings.brightness },
-                    set: { model.settings.brightness = $0 }
-                )
-            )
-
-            ValueWheel(
-                title: "Time for each color",
-                range: 2...60,
-                unit: " sec",
-                value: Binding(
-                    get: { model.settings.speed },
-                    set: { model.settings.speed = $0 }
-                )
-            )
-        }
-        .padding(.horizontal, 16)
-        .padding(.top, 10)
-        .padding(.bottom, 8)
-        .background(.bar)
-        .overlay(alignment: .top) { Divider() }
     }
 
     private var modeSection: some View {
@@ -358,6 +334,58 @@ struct MainTab: View {
     }
 }
 
+/// The fixed strip that sits above the tab bar, so both wheels are always on screen and never inside the scrolling list.
+struct MainControlPanel: View {
+    @ObservedObject var model: AppModel
+
+    var body: some View {
+        VStack(spacing: 8) {
+            HStack(spacing: 10) {
+                Button {
+                    model.turnOn()
+                } label: {
+                    Text("Start")
+                        .font(.headline)
+                        .frame(maxWidth: .infinity, minHeight: 48)
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(model.settings.colors.isEmpty)
+
+                Button {
+                    model.stopMainScene()
+                } label: {
+                    Text("Stop")
+                        .font(.headline)
+                        .frame(maxWidth: .infinity, minHeight: 48)
+                }
+                .buttonStyle(.bordered)
+                .disabled(!model.canStopScene)
+            }
+
+            ValueWheel(
+                title: "Brightness",
+                range: 1...100,
+                unit: "%",
+                value: model.settings.brightness,
+                onChange: { model.settings.brightness = $0 }
+            )
+
+            ValueWheel(
+                title: "Time for each color",
+                range: 2...60,
+                unit: " sec",
+                value: model.settings.speed,
+                onChange: { model.settings.speed = $0 }
+            )
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 8)
+        .padding(.bottom, 6)
+        .background(.bar)
+        .overlay(alignment: .top) { Divider() }
+    }
+}
+
 // MARK: - Settings tab
 
 struct SettingsTab: View {
@@ -370,6 +398,9 @@ struct SettingsTab: View {
                 accentSection
                 backgroundSection
                 logSection
+                Section {
+                    ListBottomSpacer()
+                }
             }
             .listStyle(.insetGrouped)
             .navigationTitle("Settings")
