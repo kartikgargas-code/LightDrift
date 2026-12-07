@@ -3,43 +3,36 @@ import UIKit
 
 struct ContentView: View {
     @StateObject private var model = AppModel()
-    @State private var showSceneNamePrompt = false
-    @State private var newSceneName = ""
+
+    var body: some View {
+        TabView {
+            BulbsTab(model: model)
+                .tabItem { Label("Bulbs", systemImage: "lightbulb.fill") }
+            MainTab(model: model)
+                .tabItem { Label("Main", systemImage: "slider.horizontal.3") }
+            SettingsTab(model: model)
+                .tabItem { Label("Settings", systemImage: "gearshape.fill") }
+        }
+    }
+}
+
+// MARK: - Bulbs tab
+
+struct BulbsTab: View {
+    @ObservedObject var model: AppModel
 
     var body: some View {
         NavigationStack {
             List {
                 buildLine
+                allPowerSection
                 bulbSection
-                statusSection
-                modeSection
-                powerSection
-                if model.settings.mode == .oneColor { oneColorSection }
-                brightnessSection
-                if model.settings.mode == .scene {
-                    speedSection
-                    styleSection
-                    colorSection
-                    sceneSection
-                }
-                backgroundSection
-                logSection
             }
             .listStyle(.insetGrouped)
-            .navigationTitle("LightDrift")
+            .navigationTitle("Bulbs")
             .toolbar {
                 ToolbarItem(placement: .navigationBarTrailing) {
                     EditButton()
-                }
-            }
-            .alert("Name this scene", isPresented: $showSceneNamePrompt) {
-                TextField("Scene name", text: $newSceneName)
-                Button("Save") {
-                    model.saveScene(named: newSceneName)
-                    newSceneName = ""
-                }
-                Button("Cancel", role: .cancel) {
-                    newSceneName = ""
                 }
             }
         }
@@ -59,17 +52,108 @@ struct ContentView: View {
         }
     }
 
-    private var statusSection: some View {
+    private var allPowerSection: some View {
+        Section("Control") {
+            HStack {
+                Button("All on") { model.allOn() }
+                    .buttonStyle(.borderedProminent)
+                Spacer()
+                Button("All off", role: .destructive) { model.turnOff(source: "All off") }
+                    .buttonStyle(.bordered)
+            }
+        }
+    }
+
+    private var bulbSection: some View {
         Section {
-            VStack(alignment: .leading, spacing: 6) {
-                Text(model.statusText)
-                    .font(.headline)
-                    .foregroundColor(model.anyBulbAnswering ? Color.primary : Color.orange)
-                Text(model.bulbSummary)
-                    .font(.footnote)
+            ForEach(model.settings.bulbs) { bulb in
+                BulbRow(model: model, bulb: bulb)
+            }
+            .onDelete { offsets in
+                model.deleteBulbs(at: offsets)
+            }
+
+            if model.settings.bulbs.count < 6 {
+                NavigationLink {
+                    AddBulbView(model: model)
+                } label: {
+                    Label("Add bulb", systemImage: "plus.circle")
+                }
+            }
+
+            NavigationLink {
+                BulbFinderView(model: model)
+            } label: {
+                Label("Find my bulb", systemImage: "wifi")
+            }
+        } header: {
+            HStack {
+                Text("Bulbs")
+                Spacer()
+                Text("\(model.settings.bulbs.count) of 6")
+                    .font(.caption)
                     .foregroundColor(.secondary)
             }
-            .padding(.vertical, 4)
+        } footer: {
+            Text("Your phone and the bulbs must be on the same Wi-Fi. Swipe a bulb to remove it.")
+        }
+    }
+}
+
+// MARK: - Main tab
+
+struct MainTab: View {
+    @ObservedObject var model: AppModel
+    @State private var showSceneNamePrompt = false
+    @State private var newSceneName = ""
+
+    var body: some View {
+        NavigationStack {
+            List {
+                powerSection
+                modeSection
+                if model.settings.mode == .oneColor {
+                    oneColorSection
+                }
+                brightnessSection
+                if model.settings.mode == .scene {
+                    speedSection
+                    styleSection
+                    colorSection
+                    sceneSection
+                }
+            }
+            .listStyle(.insetGrouped)
+            .navigationTitle("Main")
+            .toolbar {
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    EditButton()
+                }
+            }
+            .alert("Name this scene", isPresented: $showSceneNamePrompt) {
+                TextField("Scene name", text: $newSceneName)
+                Button("Save") {
+                    model.saveScene(named: newSceneName)
+                    newSceneName = ""
+                }
+                Button("Cancel", role: .cancel) {
+                    newSceneName = ""
+                }
+            }
+        }
+    }
+
+    private var powerSection: some View {
+        Section("Control") {
+            HStack {
+                Button("Start") { model.turnOn() }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(model.settings.colors.isEmpty)
+                Spacer()
+                Button("Stop") { model.stopMainScene() }
+                    .buttonStyle(.bordered)
+                    .disabled(!model.canStopScene)
+            }
         }
     }
 
@@ -82,27 +166,6 @@ struct ContentView: View {
                 ForEach(ControlMode.allCases) { mode in Text(mode.label).tag(mode) }
             }
             .pickerStyle(.segmented)
-        }
-    }
-
-    private var powerSection: some View {
-        Section("Control") {
-            HStack {
-                Button("All on") { model.allOn() }
-                    .buttonStyle(.borderedProminent)
-                Spacer()
-                Button("All off", role: .destructive) { model.turnOff(source: "All off") }
-                    .buttonStyle(.bordered)
-            }
-            if model.settings.mode == .scene {
-                HStack {
-                    Button("Start") { model.turnOn() }
-                        .disabled(model.settings.colors.isEmpty)
-                    Spacer()
-                    Button("Stop") { model.stopMainScene() }
-                        .disabled(!model.canStopScene)
-                }
-            }
         }
     }
 
@@ -152,18 +215,10 @@ struct ContentView: View {
 
     private var styleSection: some View {
         Section {
-            Picker(
-                "Style",
-                selection: Binding(
-                    get: { model.settings.style },
-                    set: { model.settings.style = $0 }
-                )
-            ) {
-                ForEach(ColorStyle.allCases) { style in
-                    Text(style.label).tag(style)
-                }
-            }
-            .pickerStyle(.segmented)
+            StyleSelector(style: Binding(
+                get: { model.settings.style },
+                set: { model.settings.style = $0 }
+            ))
 
             Text(model.settings.style.detail)
                 .font(.footnote)
@@ -238,67 +293,26 @@ struct ContentView: View {
             Text("Tap a scene to start it. The star makes it start by itself when you open the app.")
         }
     }
+}
 
-    private var bulbSection: some View {
-        Section {
-            ForEach(model.settings.bulbs) { bulb in
-                BulbRow(model: model, bulb: bulb)
-            }
-            .onDelete { offsets in
-                model.deleteBulbs(at: offsets)
-            }
+// MARK: - Settings tab
 
-            if model.settings.bulbs.count < 6 {
-                NavigationLink {
-                    AddBulbView(model: model)
-                } label: {
-                    Label("Add bulb", systemImage: "plus.circle")
-                }
-            }
+struct SettingsTab: View {
+    @ObservedObject var model: AppModel
 
-            NavigationLink {
-                BulbFinderView(model: model)
-            } label: {
-                Label("Find my bulb", systemImage: "wifi")
+    var body: some View {
+        NavigationStack {
+            List {
+                backgroundSection
+                logSection
             }
-        } header: {
-            HStack {
-                Text("Bulbs")
-                Spacer()
-                Text("\(model.settings.bulbs.count) of 6")
-                    .font(.caption)
-                    .foregroundColor(.secondary)
-            }
-        } footer: {
-            Text("Your phone and the bulbs must be on the same Wi-Fi. Swipe a bulb to remove it.")
-        }
-    }
-
-    private var logSection: some View {
-        Section {
-            HStack {
-                Spacer()
-                NavigationLink {
-                    LogView()
-                } label: {
-                    Label("Log", systemImage: "doc.text")
-                        .font(.footnote)
-                }
-                Spacer()
-            }
+            .listStyle(.insetGrouped)
+            .navigationTitle("Settings")
         }
     }
 
     private var backgroundSection: some View {
         Section {
-            Toggle(
-                "Keep running in background",
-                isOn: Binding(
-                    get: { model.settings.keepRunningInBackground },
-                    set: { model.settings.keepRunningInBackground = $0 }
-                )
-            )
-
             Toggle(
                 "Resume last scene",
                 isOn: Binding(
@@ -307,10 +321,27 @@ struct ContentView: View {
                 )
             )
 
+            Toggle(
+                "Keep running in background",
+                isOn: Binding(
+                    get: { model.settings.keepRunningInBackground },
+                    set: { model.settings.keepRunningInBackground = $0 }
+                )
+            )
         } header: {
             Text("Background")
         } footer: {
             Text("Scenes can keep changing after you lock the phone. Resume last scene brings a scene back after a bulb is switched off and on at the wall.")
+        }
+    }
+
+    private var logSection: some View {
+        Section {
+            NavigationLink {
+                LogView()
+            } label: {
+                Label("Log", systemImage: "doc.text")
+            }
         }
     }
 }

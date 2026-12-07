@@ -3,29 +3,46 @@ import SwiftUI
 struct BulbRow: View {
     @ObservedObject var model: AppModel
     let bulb: BulbDevice
+    @State private var openMine = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             heading
             powerControl
             followPicker
-            if !bulb.followsMain { ownColorsLink }
         }
         .padding(.vertical, 4)
+        .background(
+            NavigationLink(isActive: $openMine) {
+                BulbOwnColorsView(model: model, id: bulb.id)
+            } label: {
+                EmptyView()
+            }
+            .hidden()
+        )
     }
 
     private var heading: some View {
-        VStack(alignment: .leading, spacing: 3) {
-            HStack(spacing: 6) {
+        HStack(spacing: 8) {
+            VStack(alignment: .leading, spacing: 3) {
                 Text(bulb.name).font(.headline)
-                Text(bulb.kind.label)
-                    .font(.caption2)
+                Text(bulb.address)
+                    .font(.caption)
                     .foregroundColor(.secondary)
             }
-            Text(bulb.address)
-                .font(.caption)
-                .foregroundColor(.secondary)
+            Spacer()
+            if !bulb.followsMain {
+                Image(systemName: "chevron.right")
+                    .font(.footnote)
+                    .foregroundColor(.secondary)
+            }
         }
+        .contentShape(Rectangle())
+        .onTapGesture {
+            if !bulb.followsMain { openMine = true }
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityHint(bulb.followsMain ? "" : "Opens this bulb's colors")
     }
 
     private var powerControl: some View {
@@ -40,9 +57,8 @@ struct BulbRow: View {
                     .background(Circle().fill(powerColor))
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("Turn \(bulb.name) \(nextPower ? "on" : "off")")
-            Text(powerLabel)
-                .foregroundColor(powerColor)
+            .accessibilityLabel(powerAccessibility)
+            Spacer()
         }
     }
 
@@ -55,28 +71,23 @@ struct BulbRow: View {
         return on ? .green : .orange
     }
 
-    private var powerLabel: String {
-        guard let on = model.session(for: bulb.id)?.displayedPower else { return "Not answering" }
-        return on ? "On" : "Off"
+    private var powerAccessibility: String {
+        guard let on = model.session(for: bulb.id)?.displayedPower else {
+            return "\(bulb.name) is not answering"
+        }
+        return "\(bulb.name) is \(on ? "on" : "off")"
     }
 
     private var followPicker: some View {
-        Picker("Follows", selection: Binding(
+        Picker("Which colors", selection: Binding(
             get: { bulb.followsMain },
             set: { model.setFollowsMain(bulb.id, $0) }
         )) {
-            Text("Main control").tag(true)
-            Text("Own colors").tag(false)
+            Text("Main").tag(true)
+            Text("My").tag(false)
         }
-        .pickerStyle(.menu)
-    }
-
-    private var ownColorsLink: some View {
-        NavigationLink {
-            BulbOwnColorsView(model: model, id: bulb.id)
-        } label: {
-            Label("Own colors (\(bulb.ownColors.count))", systemImage: "paintpalette")
-        }
+        .pickerStyle(.segmented)
+        .labelsHidden()
     }
 }
 
@@ -98,7 +109,7 @@ struct BulbOwnColorsView: View {
             }
         }
         .listStyle(.insetGrouped)
-        .navigationTitle(bulb?.name ?? "Own colors")
+        .navigationTitle(bulb?.name ?? "My colors")
         .toolbar { EditButton() }
     }
 
@@ -121,10 +132,7 @@ struct BulbOwnColorsView: View {
 
     private func styleSection(_ bulb: BulbDevice) -> some View {
         Section("Style") {
-            Picker("Style", selection: model.ownStyleBinding(for: id)) {
-                ForEach(ColorStyle.allCases) { style in Text(style.label).tag(style) }
-            }
-            .pickerStyle(.segmented)
+            StyleSelector(style: model.ownStyleBinding(for: id))
             Text(bulb.ownStyle.detail)
                 .font(.footnote)
                 .foregroundColor(.secondary)

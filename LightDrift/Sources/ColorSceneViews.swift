@@ -1,21 +1,41 @@
 import SwiftUI
+import UIKit
 
 struct ColorRow: View {
     let binding: Binding<Color>
 
     var body: some View {
-        HStack(spacing: 12) {
-            RoundedRectangle(cornerRadius: 8)
-                .fill(binding.wrappedValue)
-                .frame(width: 34, height: 34)
-                .overlay(
-                    RoundedRectangle(cornerRadius: 8)
-                        .stroke(Color.secondary.opacity(0.3))
-                )
+        HStack {
             ColorPicker("Color", selection: binding, supportsOpacity: false)
                 .labelsHidden()
+                .accessibilityLabel("Color")
             Spacer()
         }
+    }
+}
+
+struct StyleSelector: View {
+    @Binding var style: ColorStyle
+
+    var body: some View {
+        HStack(spacing: 8) {
+            ForEach(ColorStyle.allCases) { option in
+                Button {
+                    style = option
+                } label: {
+                    Text(option.label)
+                        .font(.body)
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                        .foregroundColor(style == option ? Color.white : Color.primary)
+                        .background(
+                            RoundedRectangle(cornerRadius: 10)
+                                .fill(style == option ? Color.accentColor : Color(UIColor.secondarySystemBackground))
+                        )
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(.vertical, 4)
     }
 }
 
