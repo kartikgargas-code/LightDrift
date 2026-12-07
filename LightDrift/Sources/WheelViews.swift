@@ -11,6 +11,7 @@ struct ValueWheel: View {
     let onChange: (Double) -> Void
 
     @Environment(\.appAccent) private var accent
+    @Environment(\.textScale) private var textScale
     @State private var position: Int?
     @State private var shown: Int
     @State private var pending: Task<Void, Never>?
@@ -65,7 +66,7 @@ struct ValueWheel: View {
                 .lineLimit(1)
             Spacer(minLength: 8)
             Text("\(shown)\(unit)")
-                .font(.system(size: 22, weight: .bold))
+                .font(.system(size: 22 * textScale, weight: .bold))
                 .monospacedDigit()
         }
     }

@@ -147,6 +147,54 @@ struct BulbDevice: Codable, Identifiable, Equatable {
     }
 }
 
+enum TextSizeChoice: String, Codable, CaseIterable, Identifiable {
+    case small
+    case medium
+    case large
+    case extraLarge
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .small:
+            return "Small"
+        case .medium:
+            return "Medium"
+        case .large:
+            return "Large"
+        case .extraLarge:
+            return "Extra large"
+        }
+    }
+
+    var scale: CGFloat {
+        switch self {
+        case .small:
+            return 0.9
+        case .medium:
+            return 1.0
+        case .large:
+            return 1.15
+        case .extraLarge:
+            return 1.3
+        }
+    }
+
+    var dynamicType: DynamicTypeSize {
+        switch self {
+        case .small:
+            return .small
+        case .medium:
+            return .large
+        case .large:
+            return .xLarge
+        case .extraLarge:
+            return .xxLarge
+        }
+    }
+}
+
 enum ControlMode: String, Codable, CaseIterable, Identifiable {
     case scene
     case oneColor
@@ -193,6 +241,7 @@ struct AppSettings: Codable {
     var lastSceneName: String
     var resumeLastScene: Bool
     var accentColor: BulbColor
+    var textSize: TextSizeChoice = .medium
 
     enum CodingKeys: String, CodingKey {
         case bulbs
@@ -210,6 +259,7 @@ struct AppSettings: Codable {
         case lastSceneName
         case resumeLastScene
         case accentColor
+        case textSize
     }
 
     init(bulbs: [BulbDevice], brightness: Double, speed: Double, style: ColorStyle, colors: [BulbColor], scenes: [LightScene], autoStartSceneID: UUID?, keepRunningInBackground: Bool, runIntent: RunIntent, lastSceneID: UUID?, lastSceneName: String, resumeLastScene: Bool, accentColor: BulbColor) {
@@ -252,6 +302,7 @@ struct AppSettings: Codable {
         lastSceneName = try container.decodeIfPresent(String.self, forKey: .lastSceneName) ?? "My colors"
         resumeLastScene = try container.decodeIfPresent(Bool.self, forKey: .resumeLastScene) ?? true
         accentColor = try container.decodeIfPresent(BulbColor.self, forKey: .accentColor) ?? fallback.accentColor
+        textSize = try container.decodeIfPresent(TextSizeChoice.self, forKey: .textSize) ?? .medium
     }
 
     static let standard = AppSettings(
@@ -280,9 +331,18 @@ private struct AppAccentKey: EnvironmentKey {
     static let defaultValue: Color = .accentColor
 }
 
+private struct TextScaleKey: EnvironmentKey {
+    static let defaultValue: CGFloat = 1
+}
+
 extension EnvironmentValues {
     var appAccent: Color {
         get { self[AppAccentKey.self] }
         set { self[AppAccentKey.self] = newValue }
+    }
+
+    var textScale: CGFloat {
+        get { self[TextScaleKey.self] }
+        set { self[TextScaleKey.self] = newValue }
     }
 }

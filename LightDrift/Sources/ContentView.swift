@@ -7,6 +7,7 @@ struct ContentView: View {
 
     // Kept as plain state so this screen does not rebuild on every live bulb update.
     @State private var accent: Color = .accentColor
+    @State private var textSize: TextSizeChoice = .medium
 
     var body: some View {
         Group {
@@ -23,12 +24,18 @@ struct ContentView: View {
             TabBar(selection: $tab)
         }
         .environment(\.appAccent, accent)
+        .environment(\.textScale, textSize.scale)
         .tint(accent)
+        .dynamicTypeSize(textSize.dynamicType)
         .onAppear {
             accent = model.settings.accentColor.color
+            textSize = model.settings.textSize
         }
         .onReceive(model.$settings.map { (settings: AppSettings) -> Color in settings.accentColor.color }.removeDuplicates()) { color in
             accent = color
+        }
+        .onReceive(model.$settings.map { (settings: AppSettings) -> TextSizeChoice in settings.textSize }.removeDuplicates()) { size in
+            textSize = size
         }
     }
 }
@@ -66,6 +73,7 @@ enum AppTab: String, CaseIterable, Identifiable {
 struct TabBar: View {
     @Binding var selection: AppTab
     @Environment(\.appAccent) private var accent
+    @Environment(\.textScale) private var textScale
 
     var body: some View {
         HStack(spacing: 6) {
@@ -87,9 +95,9 @@ struct TabBar: View {
         } label: {
             HStack(spacing: 7) {
                 Image(systemName: item.icon)
-                    .font(.system(size: selected ? 23 : 20, weight: selected ? .bold : .medium))
+                    .font(.system(size: (selected ? 23 : 20) * textScale, weight: selected ? .bold : .medium))
                 Text(item.label)
-                    .font(.system(size: selected ? 16 : 15, weight: selected ? .bold : .medium))
+                    .font(.system(size: (selected ? 16 : 15) * textScale, weight: selected ? .bold : .medium))
             }
             .foregroundColor(selected ? .white : .secondary)
             .padding(.horizontal, 8)
@@ -186,8 +194,6 @@ struct BulbsTab: View {
                     .font(.caption)
                     .foregroundColor(.secondary)
             }
-        } footer: {
-            Text("Your phone and the bulbs must be on the same Wi-Fi. Swipe a bulb to remove it. Add bulbs in Settings.")
         }
     }
 }
@@ -263,10 +269,6 @@ struct MainTab: View {
                 get: { model.settings.style },
                 set: { model.settings.style = $0 }
             ))
-
-            Text(model.settings.style.detail)
-                .font(.footnote)
-                .foregroundColor(.secondary)
         } header: {
             Text("Style")
         }
@@ -294,8 +296,6 @@ struct MainTab: View {
                     .font(.caption)
                     .foregroundColor(.secondary)
             }
-        } footer: {
-            Text("Tap a color to change it. Long press a color to duplicate, move or delete it. The bulb follows them in this order.")
         }
     }
 
@@ -328,8 +328,6 @@ struct MainTab: View {
                     .font(.caption)
                     .foregroundColor(.secondary)
             }
-        } footer: {
-            Text("Tap a scene to start it. The star makes it start by itself when you open the app.")
         }
     }
 }
@@ -396,6 +394,7 @@ struct SettingsTab: View {
             List {
                 bulbsSection
                 accentSection
+                textSizeSection
                 backgroundSection
                 logSection
                 Section {
@@ -435,8 +434,19 @@ struct SettingsTab: View {
             ColorPicker("Custom color", selection: accentBinding, supportsOpacity: false)
         } header: {
             Text("Accent color")
-        } footer: {
-            Text("This color is used for the selected tab, the wheel markers, buttons and switches. The bulb power button keeps its own colors.")
+        }
+    }
+
+    private var textSizeSection: some View {
+        Section {
+            Picker("Text size", selection: Binding(
+                get: { model.settings.textSize },
+                set: { model.settings.textSize = $0 }
+            )) {
+                ForEach(TextSizeChoice.allCases) { choice in
+                    Text(choice.label).tag(choice)
+                }
+            }
         }
     }
 
@@ -459,8 +469,6 @@ struct SettingsTab: View {
             )
         } header: {
             Text("Background")
-        } footer: {
-            Text("Scenes can keep changing after you lock the phone. Resume last scene brings a scene back after a bulb is switched off and on at the wall.")
         }
     }
 

@@ -130,17 +130,12 @@ struct BulbOwnColorsView: View {
             .listRowSeparator(.hidden)
         } header: {
             Text("Colors (\(bulb.ownColors.count) of 12)")
-        } footer: {
-            Text("Tap a color to change it. Long press a color to duplicate, move or delete it.")
         }
     }
 
     private func styleSection(_ bulb: BulbDevice) -> some View {
         Section("Style") {
             StyleSelector(style: model.ownStyleBinding(for: id))
-            Text(bulb.ownStyle.detail)
-                .font(.footnote)
-                .foregroundColor(.secondary)
         }
     }
 
@@ -205,8 +200,6 @@ struct AddBulbView: View {
                     .keyboardType(.decimalPad)
             } header: {
                 Text("New bulb")
-            } footer: {
-                Text("Give the bulb a name you recognise. The address is the number your Wi-Fi gave it.")
             }
 
             Section {

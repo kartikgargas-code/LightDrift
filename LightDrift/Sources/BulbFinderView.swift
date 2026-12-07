@@ -12,10 +12,6 @@ struct BulbFinderView: View {
                     }
                 }
                 .pickerStyle(.segmented)
-            } footer: {
-                Text(model.finderKind == .wiz
-                     ? "WiZ bulbs are found by asking every address on your Wi-Fi."
-                     : "Yeelight bulbs are found by knocking on port 55443 of every address.")
             }
 
             Section {

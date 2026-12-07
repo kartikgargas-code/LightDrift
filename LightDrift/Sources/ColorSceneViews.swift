@@ -105,6 +105,7 @@ struct ColorGrid: View {
 struct FollowsControl: View {
     @Binding var followsMain: Bool
     @Environment(\.appAccent) private var accent
+    @Environment(\.textScale) private var textScale
 
     var body: some View {
         HStack(spacing: 8) {
@@ -116,7 +117,7 @@ struct FollowsControl: View {
     private func segment(_ title: String, selected: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Text(title)
-                .font(.system(size: 20, weight: .semibold))
+                .font(.system(size: 20 * textScale, weight: .semibold))
                 .frame(maxWidth: .infinity, minHeight: 48)
                 .foregroundColor(selected ? .white : .primary)
                 .background(
@@ -131,6 +132,7 @@ struct FollowsControl: View {
 struct StyleSelector: View {
     @Binding var style: ColorStyle
     @Environment(\.appAccent) private var accent
+    @Environment(\.textScale) private var textScale
 
     var body: some View {
         HStack(spacing: 8) {
@@ -139,7 +141,7 @@ struct StyleSelector: View {
                     style = option
                 } label: {
                     Text(option.label)
-                        .font(.system(size: 20, weight: .semibold))
+                        .font(.system(size: 20 * textScale, weight: .semibold))
                         .frame(maxWidth: .infinity, minHeight: 48)
                         .foregroundColor(style == option ? Color.white : Color.primary)
                         .background(
@@ -174,6 +176,7 @@ struct AccentOption: Identifiable {
 
 struct AccentSquares: View {
     @Binding var color: Color
+    @Environment(\.textScale) private var textScale
 
     var body: some View {
         HStack(spacing: 6) {
@@ -188,7 +191,7 @@ struct AccentSquares: View {
                         .overlay {
                             if isChosen(option) {
                                 Image(systemName: "checkmark")
-                                    .font(.system(size: 14, weight: .bold))
+                                    .font(.system(size: 14 * textScale, weight: .bold))
                                     .foregroundColor(.white)
                             }
                         }
