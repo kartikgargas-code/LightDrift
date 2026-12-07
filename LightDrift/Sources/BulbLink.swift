@@ -1,6 +1,8 @@
 import Foundation
 import Network
 
+/// One WiZ connection that behaves like the address scan: it is built once, kept alive,
+/// and only replaced after it has been alive for at least 5 seconds.
 final class BulbLink {
     private let queue = DispatchQueue(label: "com.lightdrift.bulb")
     private var connection: NWConnection?
@@ -9,6 +11,12 @@ final class BulbLink {
     private var isReady = false
     private var pending: [(Data, String)] = []
     private let name: String
+
+    private var connectionState = "none"
+    private var connectionStartedAt: Date?
+    private var lastFreshAt = Date.distantPast
+    private let minimumConnectionAge: TimeInterval = 5
+    private let minimumFreshGap: TimeInterval = 5
 
     var onResponse: ((Data) -> Void)?
     var onFailure: ((String) -> Void)?
@@ -23,9 +31,13 @@ final class BulbLink {
     func connect(to address: String, reason: String) {
         queue.async { [weak self] in
             guard let self = self else { return }
-            self.host = address.trimmingCharacters(in: .whitespaces)
-            self.discardPending(reason: "connection replaced")
-            self.makeFreshConnection(reason: reason)
+            let clean = address.trimmingCharacters(in: .whitespaces)
+            let addressChanged = clean != self.host
+            self.host = clean
+            if addressChanged {
+                self.discardPending(reason: "the bulb address changed")
+            }
+            self.makeFreshConnection(reason: reason, force: addressChanged)
         }
     }
 
@@ -52,11 +64,30 @@ final class BulbLink {
             self.connection = nil
             self.discardPending(reason: "connection cancelled")
             self.isReady = false
+            self.connectionState = "cancelled"
+            self.connectionStartedAt = nil
             self.generation += 1
         }
     }
 
-    private func makeFreshConnection(reason: String) {
+    /// A new connection is only built when the current one has had at least 5 seconds to settle.
+    private func makeFreshConnection(reason: String, force: Bool = false) {
+        let now = Date()
+        if !force, connection != nil {
+            let freshAge = now.timeIntervalSince(lastFreshAt)
+            if freshAge < minimumFreshGap {
+                logState("kept its connection, a new one was made \(String(format: "%.1f", freshAge))s ago (\(reason))")
+                return
+            }
+            if !isReady, let started = connectionStartedAt {
+                let age = now.timeIntervalSince(started)
+                if age < minimumConnectionAge {
+                    logState("kept the \(connectionState) connection, only \(String(format: "%.1f", age))s old (\(reason))")
+                    return
+                }
+            }
+        }
+
         if let old = connection {
             old.stateUpdateHandler = nil
             old.cancel()
@@ -64,12 +95,15 @@ final class BulbLink {
             logState("cancelled")
         }
         isReady = false
+        connectionState = "setup"
         generation += 1
         let gen = generation
         guard !host.isEmpty else { return }
 
         let conn = NWConnection(host: NWEndpoint.Host(host), port: NWEndpoint.Port(rawValue: 38899)!, using: .udp)
         connection = conn
+        connectionStartedAt = now
+        lastFreshAt = now
 
         let address = host
         let label = name
@@ -82,6 +116,7 @@ final class BulbLink {
             switch state {
             case .ready:
                 self.isReady = true
+                self.connectionState = "ready"
                 let queued = self.pending
                 self.pending = []
                 for (payload, label) in queued {
@@ -91,16 +126,22 @@ final class BulbLink {
                 self.logState("ready")
             case .failed(let error):
                 self.isReady = false
+                self.connectionState = "failed"
                 self.logState("failed: \(error.localizedDescription)")
             case .waiting(let error):
                 self.isReady = false
+                self.connectionState = "waiting"
                 self.logState("waiting: \(error.localizedDescription)")
+                self.logPath(conn)
             case .cancelled:
                 self.isReady = false
+                self.connectionState = "cancelled"
                 self.logState("cancelled")
             case .setup:
+                self.connectionState = "setup"
                 self.logState("setup")
             case .preparing:
+                self.connectionState = "preparing"
                 self.logState("preparing")
             @unknown default:
                 self.logState("unknown")
@@ -109,6 +150,35 @@ final class BulbLink {
 
         conn.start(queue: queue)
         receiveLoop(on: conn, generation: gen)
+    }
+
+    /// The waiting connection's own view of the network: whether it is satisfied, and which interfaces it can use.
+    private func logPath(_ conn: NWConnection) {
+        guard let path = conn.currentPath else {
+            logState("path unknown")
+            return
+        }
+        let status = path.status == .satisfied ? "satisfied" : "not satisfied"
+        let kinds = path.availableInterfaces.map { BulbLink.name(for: $0.type) }
+        let list = kinds.isEmpty ? "none" : kinds.joined(separator: ", ")
+        logState("path \(status), interfaces: \(list), expensive: \(path.isExpensive ? "yes" : "no")")
+    }
+
+    private static func name(for type: NWInterface.InterfaceType) -> String {
+        switch type {
+        case .wifi:
+            return "wifi"
+        case .cellular:
+            return "cellular"
+        case .wiredEthernet:
+            return "ethernet"
+        case .loopback:
+            return "loopback"
+        case .other:
+            return "other"
+        @unknown default:
+            return "unknown"
+        }
     }
 
     private func receiveLoop(on conn: NWConnection, generation gen: Int) {

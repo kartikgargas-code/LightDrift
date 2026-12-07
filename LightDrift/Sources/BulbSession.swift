@@ -21,6 +21,8 @@ final class BulbSession: ObservableObject, Identifiable {
     private var connectionReady = false
     private var probeOutstanding = false
     private var probeSentAt: Date?
+    private var pendingStatusProbe = false
+    private var notReadySince: Date?
     private var missedChecks = 0
     private var consecutiveMisses = 0
     private var lastProbeAt = Date()
@@ -365,6 +367,22 @@ final class BulbSession: ObservableObject, Identifiable {
             return
         }
 
+        // A status check that is due while the connection is still settling waits for it instead of
+        // replacing it: up to 2 seconds, exactly like the address scan waits for a reply.
+        if pendingStatusProbe {
+            if connectionReady {
+                pendingStatusProbe = false
+                notReadySince = nil
+                log("connection became ready, sending the waiting status check")
+                sendWizStatus()
+            } else if let since = notReadySince, now.timeIntervalSince(since) >= 2.0 {
+                pendingStatusProbe = false
+                notReadySince = nil
+                connectFresh(reason: "the connection was not ready for 2 seconds")
+            }
+            return
+        }
+
         let due: Bool
         if !isReachable {
             due = now.timeIntervalSince(lastProbeAt) >= 3.0
@@ -374,13 +392,12 @@ final class BulbSession: ObservableObject, Identifiable {
         guard due else { return }
 
         if !connectionReady {
-            connectFresh(reason: "connection was not ready before a status check")
+            pendingStatusProbe = true
+            notReadySince = now
+            log("status check waiting up to 2s for the connection to become ready")
             return
         }
-        if !isReachable {
-            connectFresh(reason: "bulb is lost, checking on a fresh connection")
-            return
-        }
+        notReadySince = nil
         sendWizStatus()
     }
 
@@ -528,7 +545,11 @@ final class BulbSession: ObservableObject, Identifiable {
 
     private func handleState(_ state: String) {
         connectionReady = state == "ready"
-        if connectionReady { connectionWaitReported = false }
+        if connectionReady {
+            connectionWaitReported = false
+            pendingStatusProbe = false
+            notReadySince = nil
+        }
         if connectionReady && !probeOutstanding {
             if device.kind == .wiz {
                 sendWizStatus()
@@ -589,6 +610,8 @@ final class BulbSession: ObservableObject, Identifiable {
         }
         probeOutstanding = false
         probeSentAt = nil
+        pendingStatusProbe = false
+        notReadySince = nil
         consecutiveMisses = 0
         lastProbeAt = Date()
         guard !device.address.trimmingCharacters(in: .whitespaces).isEmpty else { return }

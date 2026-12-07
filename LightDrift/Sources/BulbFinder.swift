@@ -1,9 +1,11 @@
 import Foundation
 import Network
 
-struct WiZFound {
+struct WiZFound: Identifiable, Equatable {
     let address: String
     let mac: String?
+
+    var id: String { address }
 }
 
 final class BulbFinder {
@@ -72,6 +74,7 @@ final class BulbFinder {
             if let data = data, !data.isEmpty, let bulb = self.details(from: data, host: host) {
                 if !self.found.contains(where: { $0.address == host }) {
                     self.found.append(bulb)
+                    Log.line("\(host) answered, MAC \(bulb.mac ?? "unknown")")
                 }
             }
             if error == nil {

@@ -27,16 +27,11 @@ struct BulbFinderView: View {
                         .foregroundColor(.secondary)
                 }
 
-                ForEach(model.foundBulbs, id: \.self) { address in
+                ForEach(model.foundBulbs) { bulb in
                     Button {
-                        model.useFoundBulb(address: address, kind: model.finderKind)
+                        model.useFoundBulb(bulb, kind: model.finderKind)
                     } label: {
-                        HStack(spacing: 10) {
-                            Image(systemName: "lightbulb.fill")
-                                .foregroundColor(.yellow)
-                            Text(address)
-                                .foregroundColor(.primary)
-                        }
+                        foundRow(bulb)
                     }
                 }
             } header: {
@@ -58,5 +53,30 @@ struct BulbFinderView: View {
         .onChange(of: model.finderKind) { _ in
             model.findBulbs()
         }
+    }
+
+    private func foundRow(_ bulb: WiZFound) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: "lightbulb.fill")
+                .foregroundColor(.yellow)
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text(bulb.address)
+                    .foregroundColor(.primary)
+                Text(macText(bulb))
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+            }
+
+            Spacer()
+
+            Image(systemName: "plus.circle")
+                .foregroundColor(.accentColor)
+        }
+    }
+
+    private func macText(_ bulb: WiZFound) -> String {
+        guard let mac = bulb.mac, !mac.isEmpty else { return "MAC unknown" }
+        return "MAC \(mac)"
     }
 }

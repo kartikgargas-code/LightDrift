@@ -19,7 +19,7 @@ final class AppModel: ObservableObject {
     }
     @Published var isRunning = false
     @Published var runningSceneID: UUID?
-    @Published var foundBulbs: [String] = []
+    @Published var foundBulbs: [WiZFound] = []
     @Published var isFindingBulbs = false
     @Published var finderNote = ""
     @Published var finderKind: BulbKind = .wiz
@@ -36,8 +36,8 @@ final class AppModel: ObservableObject {
     private var audioRunning = false
     private var audioInterrupted = false
     private var keeperTimer: Timer?
-    private var macScanInProgress = false
-    private var lastMacScanAt: [UUID: Date] = [:]
+    private var wizScanInProgress = false
+    private var lastWizScanAt = Date.distantPast
     private var cancellables = Set<AnyCancellable>()
     private var backgroundObserver: NSObjectProtocol?
     private var foregroundObserver: NSObjectProtocol?
@@ -513,35 +513,59 @@ final class AppModel: ObservableObject {
         case .wiz:
             wizFinder.start(prefix: prefix) { [weak self] found in
                 guard let self = self else { return }
-                self.finishFind(addresses: found.map { $0.address }, kind: .wiz)
+                self.finishFind(found: found, kind: .wiz)
             }
         case .yeelight:
             yeelightFinder.start(prefix: prefix) { [weak self] addresses in
                 guard let self = self else { return }
-                self.finishFind(addresses: addresses, kind: .yeelight)
+                self.finishFind(found: addresses.map { WiZFound(address: $0, mac: nil) }, kind: .yeelight)
             }
         }
     }
 
-    private func finishFind(addresses: [String], kind: BulbKind) {
+    private func finishFind(found: [WiZFound], kind: BulbKind) {
         isFindingBulbs = false
-        foundBulbs = addresses
+        foundBulbs = found
+        let addresses = found.map { $0.address }
         finderNote = addresses.isEmpty ? "No \(kind.label) bulbs answered. Check that the bulb is on and on this Wi-Fi." : ""
         Log.line("\(kind.label) search finished with \(addresses.count) answer(s)")
+        for bulb in found {
+            Log.line("Found \(kind.label) bulb at \(bulb.address), MAC \(bulb.mac ?? "unknown")")
+        }
         guard !addresses.isEmpty else { return }
         for session in sessions where session.kind == kind && addresses.contains(session.address) {
             session.freshConnection(reason: "Find my bulb found the bulb")
         }
     }
 
-    func useFoundBulb(address: String, kind: BulbKind) {
-        Log.line("Chose \(kind.label) bulb at \(address)")
-        if let index = settings.bulbs.firstIndex(where: { $0.kind == kind }) {
+    /// Tapping a found bulb adds it, or moves the bulb already carrying that MAC or address onto the fresh answer.
+    func useFoundBulb(_ found: WiZFound, kind: BulbKind) {
+        let address = found.address.trimmingCharacters(in: .whitespaces)
+        let mac = found.mac?.trimmingCharacters(in: .whitespaces)
+        Log.line("Chose \(kind.label) bulb at \(address), MAC \(mac ?? "unknown")")
+
+        if let mac = mac, !mac.isEmpty,
+           let index = settings.bulbs.firstIndex(where: { ($0.mac ?? "").lowercased() == mac.lowercased() }) {
+            let name = settings.bulbs[index].name
+            Log.line("\(name): updating to \(address), MAC \(mac)")
             settings.bulbs[index].address = address
+            settings.bulbs[index].mac = mac
             return
         }
-        guard settings.bulbs.count < 6 else { return }
-        settings.bulbs.append(BulbDevice(name: "\(kind.label) bulb", address: address, kind: kind))
+
+        if let index = settings.bulbs.firstIndex(where: { $0.address.trimmingCharacters(in: .whitespaces) == address }) {
+            let name = settings.bulbs[index].name
+            Log.line("\(name): updating its MAC at \(address) to \(mac ?? "unknown")")
+            if let mac = mac, !mac.isEmpty { settings.bulbs[index].mac = mac }
+            return
+        }
+
+        guard settings.bulbs.count < 6 else {
+            Log.line("Not adding the bulb at \(address): the list is full")
+            return
+        }
+        settings.bulbs.append(BulbDevice(name: "\(kind.label) bulb", address: address, kind: kind, mac: mac))
+        Log.line("Added \(kind.label) bulb at \(address), MAC \(mac ?? "unknown")")
     }
 
     // MARK: - Session plumbing
@@ -643,37 +667,85 @@ final class AppModel: ObservableObject {
         keeperTimer = timer
     }
 
+    /// Any WiZ bulb that has not answered for 15 seconds (including one that never answered since the app
+    /// started) gets one Wi-Fi scan, at most once a minute, so a bulb that moved keeps working.
     private func checkLostWiZBulbs() {
         let now = Date()
-        for session in sessions {
-            guard session.kind == .wiz, !session.isReachable else { continue }
-            guard let mac = session.mac, !mac.isEmpty else { continue }
-            guard now.timeIntervalSince(session.lastHeardAt) >= 20 else { continue }
-            if let last = lastMacScanAt[session.id], now.timeIntervalSince(last) < 20 { continue }
-            guard !macScanInProgress else { continue }
-            lastMacScanAt[session.id] = now
-            scanForWiZAddress(sessionID: session.id, mac: mac, name: session.displayName)
+        let lost = sessions.filter { session in
+            session.kind == .wiz && now.timeIntervalSince(session.lastHeardAt) >= 15
+        }
+        guard !lost.isEmpty else { return }
+        guard !wizScanInProgress else { return }
+        guard now.timeIntervalSince(lastWizScanAt) >= 60 else { return }
+        guard let prefix = NetworkInfo.subnetPrefix() else { return }
+
+        wizScanInProgress = true
+        lastWizScanAt = now
+        let lostIDs = lost.map { $0.id }
+        Log.line("\(lost.count) WiZ bulb(s) have not answered for 15 seconds, scanning the Wi-Fi")
+        macFinder.start(prefix: prefix) { [weak self] found in
+            guard let self = self else { return }
+            self.wizScanInProgress = false
+            self.resolveLostWiZBulbs(found: found, lostIDs: lostIDs)
         }
     }
 
-    private func scanForWiZAddress(sessionID: UUID, mac: String, name: String) {
-        guard let prefix = NetworkInfo.subnetPrefix() else { return }
-        macScanInProgress = true
-        Log.line("\(name): lost for 20 seconds, scanning the Wi-Fi for its address")
-        macFinder.start(prefix: prefix) { [weak self] found in
-            guard let self = self else { return }
-            self.macScanInProgress = false
-            guard let session = self.sessions.first(where: { $0.id == sessionID }) else { return }
-            guard let match = found.first(where: { ($0.mac ?? "").lowercased() == mac.lowercased() }) else {
-                Log.line("\(name): scan finished, no bulb with that MAC address answered")
-                return
+    private func resolveLostWiZBulbs(found: [WiZFound], lostIDs: [UUID]) {
+        let otherAddresses = Set(settings.bulbs
+            .filter { !lostIDs.contains($0.id) }
+            .map { $0.address.trimmingCharacters(in: .whitespaces) })
+        var addressMoved = false
+
+        for id in lostIDs {
+            guard let index = settings.bulbs.firstIndex(where: { $0.id == id }) else { continue }
+            let name = settings.bulbs[index].name
+            let savedAddress = settings.bulbs[index].address.trimmingCharacters(in: .whitespaces)
+            let savedMAC = settings.bulbs[index].mac?.trimmingCharacters(in: .whitespaces) ?? ""
+
+            var answer: WiZFound?
+            var how = ""
+
+            if !savedMAC.isEmpty {
+                answer = found.first { ($0.mac ?? "").lowercased() == savedMAC.lowercased() }
+                how = "found by MAC"
+                if answer == nil {
+                    Log.line("\(name): the scan heard nothing from MAC \(savedMAC)")
+                }
+            } else if found.count == 1, let only = found.first {
+                if otherAddresses.contains(only.address.trimmingCharacters(in: .whitespaces)) {
+                    Log.line("\(name): the only bulb found at \(only.address) belongs to another bulb")
+                } else {
+                    answer = only
+                    how = "only bulb found"
+                }
+            } else if found.isEmpty {
+                Log.line("\(name): the scan found no WiZ bulb")
+            } else {
+                Log.line("\(name): no saved MAC and \(found.count) WiZ bulbs answered, so its address was left alone")
             }
-            guard match.address != session.address else {
-                Log.line("\(name): still at \(match.address)")
-                return
+
+            guard let answer = answer else { continue }
+            let newAddress = answer.address.trimmingCharacters(in: .whitespaces)
+            var newMAC = answer.mac
+            if newMAC == nil, !savedMAC.isEmpty { newMAC = savedMAC }
+
+            settings.bulbs[index].address = newAddress
+            if let newMAC = newMAC, !newMAC.isEmpty {
+                settings.bulbs[index].mac = newMAC
             }
-            Log.line("\(name): found at \(match.address), was \(session.address)")
-            self.setBulbAddress(sessionID, match.address)
+
+            if newAddress != savedAddress {
+                addressMoved = true
+                Log.line("\(name): address changed \(savedAddress) -> \(newAddress) (\(how))")
+            } else {
+                Log.line("\(name): still at \(newAddress) (\(how))")
+                session(for: id)?.freshConnection(reason: "the bulb answered the address scan")
+            }
+        }
+
+        if addressMoved && isRunning {
+            Log.line("scene restarting on the new address")
+            beginRunning(name: runningName)
         }
     }
 

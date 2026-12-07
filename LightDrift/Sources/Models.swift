@@ -286,8 +286,14 @@ struct AppSettings: Codable {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         let legacy = try decoder.container(keyedBy: LegacyKeys.self)
         let fallback = AppSettings.standard
-        let legacyAddress = try legacy.decodeIfPresent(String.self, forKey: .bulbAddress) ?? "192.168.1.3"
-        bulbs = try container.decodeIfPresent([BulbDevice].self, forKey: .bulbs) ?? [BulbDevice(name: "WiZ bulb", address: legacyAddress, kind: .wiz)]
+        let legacyAddress = try legacy.decodeIfPresent(String.self, forKey: .bulbAddress)
+        if let stored = try container.decodeIfPresent([BulbDevice].self, forKey: .bulbs) {
+            bulbs = stored
+        } else if let legacyAddress = legacyAddress, !legacyAddress.isEmpty {
+            bulbs = [BulbDevice(name: "WiZ bulb", address: legacyAddress, kind: .wiz)]
+        } else {
+            bulbs = []
+        }
         mode = try container.decodeIfPresent(ControlMode.self, forKey: .mode) ?? .scene
         mainColor = try container.decodeIfPresent(BulbColor.self, forKey: .mainColor) ?? fallback.mainColor
         brightness = try container.decodeIfPresent(Double.self, forKey: .brightness) ?? fallback.brightness
@@ -306,7 +312,7 @@ struct AppSettings: Codable {
     }
 
     static let standard = AppSettings(
-        bulbs: [BulbDevice(name: "WiZ bulb", address: "192.168.1.3", kind: .wiz)],
+        bulbs: [],
         brightness: 100,
         speed: 10,
         style: .fade,
