@@ -161,6 +161,8 @@ struct AddBulbView: View {
     @State private var kind: BulbKind = .yeelight
     @State private var name = ""
     @State private var address = BulbKind.yeelight.defaultAddress
+    @State private var problem = ""
+    @State private var showProblem = false
 
     var body: some View {
         Form {
@@ -189,12 +191,16 @@ struct AddBulbView: View {
             Section {
                 Button {
                     let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
-                    model.addBulb(
+                    if let message = model.addBulb(
                         name: trimmedName.isEmpty ? "\(kind.label) bulb" : trimmedName,
                         address: address,
                         kind: kind
-                    )
-                    dismiss()
+                    ) {
+                        problem = message
+                        showProblem = true
+                    } else {
+                        dismiss()
+                    }
                 } label: {
                     Label("Add bulb", systemImage: "plus.circle")
                 }
@@ -202,5 +208,10 @@ struct AddBulbView: View {
             }
         }
         .navigationTitle("Add bulb")
+        .alert("Cannot add this bulb", isPresented: $showProblem) {
+            Button("OK", role: .cancel) { }
+        } message: {
+            Text(problem)
+        }
     }
 }

@@ -64,6 +64,7 @@ final class AppModel: ObservableObject {
             self?.audioInterruption(began: began)
         }
         observeLifecycle()
+        warnAboutDuplicateAddresses()
         syncSessions()
         startKeeper()
         startOnLaunch()
@@ -218,7 +219,7 @@ final class AppModel: ObservableObject {
                 }
             }
         }
-        Log.line("Main control: \(mode.label)")
+        Log.line("Main: \(mode.label)")
     }
 
     func allOn() {
@@ -267,7 +268,7 @@ final class AppModel: ObservableObject {
     func setFollowsMain(_ id: UUID, _ follows: Bool) {
         guard let index = settings.bulbs.firstIndex(where: { $0.id == id }) else { return }
         settings.bulbs[index].followsMain = follows
-        Log.line("\(settings.bulbs[index].name): follows \(follows ? "Main control" : "Own colors")")
+        Log.line("\(settings.bulbs[index].name): follows \(follows ? "Main" : "My")")
     }
 
     var mainColorBinding: Binding<Color> {
@@ -397,13 +398,32 @@ final class AppModel: ObservableObject {
 
     // MARK: - Bulbs
 
-    func addBulb(name: String, address: String, kind: BulbKind) {
-        guard settings.bulbs.count < 6 else { return }
+    @discardableResult
+    func addBulb(name: String, address: String, kind: BulbKind) -> String? {
+        guard settings.bulbs.count < 6 else { return "You can have up to 6 bulbs." }
         let trimmed = address.trimmingCharacters(in: .whitespaces)
-        guard !trimmed.isEmpty else { return }
+        guard !trimmed.isEmpty else { return "Type the bulb's address first." }
+        if let existing = settings.bulbs.first(where: { $0.address.trimmingCharacters(in: .whitespaces) == trimmed }) {
+            Log.line("Not adding \(name): \(existing.name) already uses \(trimmed)")
+            return "Already in your list: \(existing.name)"
+        }
         let bulb = BulbDevice(name: name, address: trimmed, kind: kind)
         settings.bulbs.append(bulb)
         Log.line("Added bulb \(name) (\(kind.label) at \(trimmed))")
+        return nil
+    }
+
+    private func warnAboutDuplicateAddresses() {
+        var firstNamed: [String: String] = [:]
+        for bulb in settings.bulbs {
+            let key = bulb.address.trimmingCharacters(in: .whitespaces)
+            guard !key.isEmpty else { continue }
+            if let first = firstNamed[key] {
+                Log.line("WARNING: \(first) and \(bulb.name) both use the address \(key)")
+            } else {
+                firstNamed[key] = bulb.name
+            }
+        }
     }
 
     func deleteBulbs(at offsets: IndexSet) {

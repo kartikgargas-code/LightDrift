@@ -27,8 +27,8 @@ final class LogStore: ObservableObject {
         let entry = LogEntry(text: "\(stamp)  \(message)")
         DispatchQueue.main.async {
             self.lines.append(entry)
-            if self.lines.count > 200 {
-                self.lines.removeFirst(self.lines.count - 200)
+            if self.lines.count > 500 {
+                self.lines.removeFirst(self.lines.count - 500)
             }
         }
     }

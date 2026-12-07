@@ -10,8 +10,10 @@ final class YeelightLink {
     private var buffer = Data()
     private var pending: [(Data, String)] = []
     private let name: String
+    private var lastUnmatchedLoggedAt = Date.distantPast
 
     var onReply: ((Int, Any?, String) -> Void)?
+    var onProps: (([String: Any]) -> Void)?
     var onState: ((String) -> Void)?
     var onFailure: ((String) -> Void)?
     var onSent: ((String, String) -> Void)?
@@ -160,15 +162,38 @@ final class YeelightLink {
 
     private func handle(line: Data) {
         guard !line.isEmpty else { return }
-        guard let object = try? JSONSerialization.jsonObject(with: line) as? [String: Any] else { return }
-        if object["method"] != nil {
+        let text = String(data: line, encoding: .utf8) ?? "unreadable line"
+        guard let object = try? JSONSerialization.jsonObject(with: line) as? [String: Any] else {
+            logUnmatched(text)
             return
         }
-        guard let id = object["id"] as? Int else { return }
+        if let method = object["method"] as? String {
+            if method == "props", let params = object["params"] as? [String: Any] {
+                DispatchQueue.main.async {
+                    self.onProps?(params)
+                }
+            } else {
+                logUnmatched(text)
+            }
+            return
+        }
+        guard let id = object["id"] as? Int else {
+            logUnmatched(text)
+            return
+        }
         let result = object["result"] ?? object["error"]
-        let reply = String(data: line, encoding: .utf8) ?? "unreadable reply"
         DispatchQueue.main.async {
-            self.onReply?(id, result, reply)
+            self.onReply?(id, result, text)
+        }
+    }
+
+    private func logUnmatched(_ text: String) {
+        guard Date().timeIntervalSince(lastUnmatchedLoggedAt) >= 1 else { return }
+        lastUnmatchedLoggedAt = Date()
+        let label = name
+        let short = String(text.prefix(120))
+        DispatchQueue.main.async {
+            Log.line("\(label): line not matched to a command: \(short)")
         }
     }
 
