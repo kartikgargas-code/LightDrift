@@ -1,21 +1,144 @@
 import SwiftUI
 import UIKit
 
-struct ColorRow: View {
-    let binding: Binding<Color>
+struct ColorTile: View {
+    let color: Color
 
     var body: some View {
-        HStack {
-            ColorPicker("Color", selection: binding, supportsOpacity: false)
-                .labelsHidden()
-                .accessibilityLabel("Color")
-            Spacer()
+        RoundedRectangle(cornerRadius: 14, style: .continuous)
+            .fill(color)
+            .aspectRatio(1, contentMode: .fit)
+            .frame(maxWidth: .infinity)
+            .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .accessibilityLabel("Color")
+    }
+}
+
+struct ColorGrid: View {
+    let colors: [BulbColor]
+    let maxCount: Int
+    let binding: (UUID) -> Binding<Color>
+    let onAdd: () -> Void
+    let onDuplicate: (UUID) -> Void
+    let onMoveLeft: (UUID) -> Void
+    let onMoveRight: (UUID) -> Void
+    let onDelete: (UUID) -> Void
+
+    @State private var editing: BulbColor?
+
+    private var columns: [GridItem] {
+        [GridItem(.adaptive(minimum: 64, maximum: 88), spacing: 12, alignment: .leading)]
+    }
+
+    var body: some View {
+        LazyVGrid(columns: columns, alignment: .leading, spacing: 12) {
+            ForEach(colors) { color in
+                ColorTile(color: color.color)
+                    .onTapGesture { editing = color }
+                    .contextMenu {
+                        Button {
+                            onDuplicate(color.id)
+                        } label: {
+                            Label("Duplicate", systemImage: "plus.square.on.square")
+                        }
+
+                        Button {
+                            onMoveLeft(color.id)
+                        } label: {
+                            Label("Move left", systemImage: "arrow.left")
+                        }
+                        .disabled(colors.first?.id == color.id)
+
+                        Button {
+                            onMoveRight(color.id)
+                        } label: {
+                            Label("Move right", systemImage: "arrow.right")
+                        }
+                        .disabled(colors.last?.id == color.id)
+
+                        Button(role: .destructive) {
+                            onDelete(color.id)
+                        } label: {
+                            Label("Delete", systemImage: "trash")
+                        }
+                    }
+                    .accessibilityHint("Opens the color picker")
+            }
+
+            if colors.count < maxCount {
+                Button {
+                    onAdd()
+                } label: {
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .fill(Color(UIColor.secondarySystemBackground))
+                        .aspectRatio(1, contentMode: .fit)
+                        .frame(maxWidth: .infinity)
+                        .overlay {
+                            Image(systemName: "plus")
+                                .font(.title2.weight(.semibold))
+                                .foregroundColor(.secondary)
+                        }
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Add a color")
+            }
         }
+        .sheet(item: $editing) { chosen in
+            ColorPickerSheet(title: "Pick a color", binding: binding(chosen.id))
+        }
+    }
+}
+
+struct ColorPickerSheet: View {
+    let title: String
+    let binding: Binding<Color>
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        VStack(spacing: 22) {
+            Text(title)
+                .font(.title3.bold())
+
+            ColorPicker("Color", selection: binding, supportsOpacity: false)
+                .font(.title3)
+
+            Button("Done") { dismiss() }
+                .buttonStyle(.borderedProminent)
+        }
+        .padding(24)
+        .presentationDetents([.height(230)])
+    }
+}
+
+struct FollowsControl: View {
+    @Binding var followsMain: Bool
+    @Environment(\.appAccent) private var accent
+
+    var body: some View {
+        HStack(spacing: 8) {
+            segment("Main", selected: followsMain) { followsMain = true }
+            segment("My", selected: !followsMain) { followsMain = false }
+        }
+    }
+
+    private func segment(_ title: String, selected: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: 20, weight: .semibold))
+                .frame(maxWidth: .infinity, minHeight: 48)
+                .foregroundColor(selected ? .white : .primary)
+                .background(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .fill(selected ? accent : Color(UIColor.secondarySystemBackground))
+                )
+        }
+        .buttonStyle(.plain)
     }
 }
 
 struct StyleSelector: View {
     @Binding var style: ColorStyle
+    @Environment(\.appAccent) private var accent
 
     var body: some View {
         HStack(spacing: 8) {
@@ -24,18 +147,71 @@ struct StyleSelector: View {
                     style = option
                 } label: {
                     Text(option.label)
-                        .font(.body)
-                        .frame(maxWidth: .infinity, minHeight: 44)
+                        .font(.system(size: 20, weight: .semibold))
+                        .frame(maxWidth: .infinity, minHeight: 48)
                         .foregroundColor(style == option ? Color.white : Color.primary)
                         .background(
-                            RoundedRectangle(cornerRadius: 10)
-                                .fill(style == option ? Color.accentColor : Color(UIColor.secondarySystemBackground))
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .fill(style == option ? accent : Color(UIColor.secondarySystemBackground))
                         )
                 }
                 .buttonStyle(.plain)
             }
         }
         .padding(.vertical, 4)
+    }
+}
+
+struct AccentOption: Identifiable {
+    let name: String
+    let color: BulbColor
+
+    var id: String { name }
+
+    static let all: [AccentOption] = [
+        AccentOption(name: "Green", color: BulbColor(red: 52, green: 199, blue: 89)),
+        AccentOption(name: "Blue", color: BulbColor(red: 0, green: 122, blue: 255)),
+        AccentOption(name: "Purple", color: BulbColor(red: 175, green: 82, blue: 222)),
+        AccentOption(name: "Pink", color: BulbColor(red: 255, green: 45, blue: 85)),
+        AccentOption(name: "Red", color: BulbColor(red: 255, green: 59, blue: 48)),
+        AccentOption(name: "Orange", color: BulbColor(red: 255, green: 149, blue: 0)),
+        AccentOption(name: "Yellow", color: BulbColor(red: 255, green: 204, blue: 0)),
+        AccentOption(name: "Teal", color: BulbColor(red: 48, green: 176, blue: 199))
+    ]
+}
+
+struct AccentSquares: View {
+    @Binding var color: Color
+
+    var body: some View {
+        HStack(spacing: 6) {
+            ForEach(AccentOption.all) { option in
+                Button {
+                    color = option.color.color
+                } label: {
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(option.color.color)
+                        .aspectRatio(1, contentMode: .fit)
+                        .frame(maxWidth: .infinity)
+                        .overlay {
+                            if isChosen(option) {
+                                Image(systemName: "checkmark")
+                                    .font(.system(size: 14, weight: .bold))
+                                    .foregroundColor(.white)
+                            }
+                        }
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(option.name)
+            }
+        }
+    }
+
+    private func isChosen(_ option: AccentOption) -> Bool {
+        let chosen = BulbColor(color: color)
+        return abs(chosen.red - option.color.red) < 4
+            && abs(chosen.green - option.color.green) < 4
+            && abs(chosen.blue - option.color.blue) < 4
     }
 }
 

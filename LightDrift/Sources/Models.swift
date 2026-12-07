@@ -192,6 +192,7 @@ struct AppSettings: Codable {
     var lastSceneID: UUID?
     var lastSceneName: String
     var resumeLastScene: Bool
+    var accentColor: BulbColor
 
     enum CodingKeys: String, CodingKey {
         case bulbs
@@ -208,9 +209,10 @@ struct AppSettings: Codable {
         case lastSceneID
         case lastSceneName
         case resumeLastScene
+        case accentColor
     }
 
-    init(bulbs: [BulbDevice], brightness: Double, speed: Double, style: ColorStyle, colors: [BulbColor], scenes: [LightScene], autoStartSceneID: UUID?, keepRunningInBackground: Bool, runIntent: RunIntent, lastSceneID: UUID?, lastSceneName: String, resumeLastScene: Bool) {
+    init(bulbs: [BulbDevice], brightness: Double, speed: Double, style: ColorStyle, colors: [BulbColor], scenes: [LightScene], autoStartSceneID: UUID?, keepRunningInBackground: Bool, runIntent: RunIntent, lastSceneID: UUID?, lastSceneName: String, resumeLastScene: Bool, accentColor: BulbColor) {
         self.bulbs = bulbs
         self.brightness = brightness
         self.speed = speed
@@ -223,6 +225,7 @@ struct AppSettings: Codable {
         self.lastSceneID = lastSceneID
         self.lastSceneName = lastSceneName
         self.resumeLastScene = resumeLastScene
+        self.accentColor = accentColor
     }
 
     private enum LegacyKeys: String, CodingKey {
@@ -248,6 +251,7 @@ struct AppSettings: Codable {
         lastSceneID = try container.decodeIfPresent(UUID.self, forKey: .lastSceneID)
         lastSceneName = try container.decodeIfPresent(String.self, forKey: .lastSceneName) ?? "My colors"
         resumeLastScene = try container.decodeIfPresent(Bool.self, forKey: .resumeLastScene) ?? true
+        accentColor = try container.decodeIfPresent(BulbColor.self, forKey: .accentColor) ?? fallback.accentColor
     }
 
     static let standard = AppSettings(
@@ -267,6 +271,18 @@ struct AppSettings: Codable {
         runIntent: .stoppedByMe,
         lastSceneID: nil,
         lastSceneName: "My colors",
-        resumeLastScene: true
+        resumeLastScene: true,
+        accentColor: BulbColor(red: 0, green: 122, blue: 255)
     )
+}
+
+private struct AppAccentKey: EnvironmentKey {
+    static let defaultValue: Color = .accentColor
+}
+
+extension EnvironmentValues {
+    var appAccent: Color {
+        get { self[AppAccentKey.self] }
+        set { self[AppAccentKey.self] = newValue }
+    }
 }

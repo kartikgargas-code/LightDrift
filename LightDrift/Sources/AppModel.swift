@@ -348,6 +348,45 @@ final class AppModel: ObservableObject {
         settings.colors.move(fromOffsets: source, toOffset: destination)
     }
 
+    func deleteColor(id: UUID) {
+        settings.colors.removeAll { $0.id == id }
+    }
+
+    func duplicateColor(id: UUID) {
+        guard settings.colors.count < 12,
+              let index = settings.colors.firstIndex(where: { $0.id == id }) else { return }
+        let source = settings.colors[index]
+        settings.colors.insert(BulbColor(red: source.red, green: source.green, blue: source.blue), at: index + 1)
+    }
+
+    func moveColor(id: UUID, by offset: Int) {
+        guard let index = settings.colors.firstIndex(where: { $0.id == id }) else { return }
+        let target = index + offset
+        guard settings.colors.indices.contains(target) else { return }
+        settings.colors.swapAt(index, target)
+    }
+
+    func deleteOwnColor(for id: UUID, colorID: UUID) {
+        guard let index = settings.bulbs.firstIndex(where: { $0.id == id }) else { return }
+        settings.bulbs[index].ownColors.removeAll { $0.id == colorID }
+    }
+
+    func duplicateOwnColor(for id: UUID, colorID: UUID) {
+        guard let index = settings.bulbs.firstIndex(where: { $0.id == id }),
+              settings.bulbs[index].ownColors.count < 12,
+              let colorIndex = settings.bulbs[index].ownColors.firstIndex(where: { $0.id == colorID }) else { return }
+        let source = settings.bulbs[index].ownColors[colorIndex]
+        settings.bulbs[index].ownColors.insert(BulbColor(red: source.red, green: source.green, blue: source.blue), at: colorIndex + 1)
+    }
+
+    func moveOwnColor(for id: UUID, colorID: UUID, by offset: Int) {
+        guard let index = settings.bulbs.firstIndex(where: { $0.id == id }),
+              let colorIndex = settings.bulbs[index].ownColors.firstIndex(where: { $0.id == colorID }) else { return }
+        let target = colorIndex + offset
+        guard settings.bulbs[index].ownColors.indices.contains(target) else { return }
+        settings.bulbs[index].ownColors.swapAt(colorIndex, target)
+    }
+
     func colorBinding(for id: UUID) -> Binding<Color> {
         Binding(
             get: {

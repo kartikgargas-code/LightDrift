@@ -3,16 +3,97 @@ import UIKit
 
 struct ContentView: View {
     @StateObject private var model = AppModel()
+    @State private var tab: AppTab = .main
 
     var body: some View {
-        TabView {
-            BulbsTab(model: model)
-                .tabItem { Label("Bulbs", systemImage: "lightbulb.fill") }
-            MainTab(model: model)
-                .tabItem { Label("Main", systemImage: "slider.horizontal.3") }
-            SettingsTab(model: model)
-                .tabItem { Label("Settings", systemImage: "gearshape.fill") }
+        Group {
+            switch tab {
+            case .bulbs:
+                BulbsTab(model: model)
+            case .main:
+                MainTab(model: model)
+            case .settings:
+                SettingsTab(model: model)
+            }
         }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            TabBar(selection: $tab)
+        }
+        .environment(\.appAccent, model.settings.accentColor.color)
+        .tint(model.settings.accentColor.color)
+    }
+}
+
+enum AppTab: String, CaseIterable, Identifiable {
+    case bulbs
+    case main
+    case settings
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .bulbs:
+            return "Bulbs"
+        case .main:
+            return "Main"
+        case .settings:
+            return "Settings"
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .bulbs:
+            return "lightbulb.fill"
+        case .main:
+            return "slider.horizontal.3"
+        case .settings:
+            return "gearshape.fill"
+        }
+    }
+}
+
+struct TabBar: View {
+    @Binding var selection: AppTab
+    @Environment(\.appAccent) private var accent
+
+    var body: some View {
+        HStack(spacing: 6) {
+            ForEach(AppTab.allCases) { item in
+                tabButton(item)
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.top, 8)
+        .padding(.bottom, 4)
+        .background(.bar)
+        .overlay(alignment: .top) { Divider() }
+    }
+
+    private func tabButton(_ item: AppTab) -> some View {
+        let selected = selection == item
+        return Button {
+            selection = item
+        } label: {
+            HStack(spacing: 7) {
+                Image(systemName: item.icon)
+                    .font(.system(size: selected ? 23 : 20, weight: selected ? .bold : .medium))
+                Text(item.label)
+                    .font(.system(size: selected ? 16 : 15, weight: selected ? .bold : .medium))
+            }
+            .foregroundColor(selected ? .white : .secondary)
+            .padding(.horizontal, 8)
+            .frame(maxWidth: .infinity, minHeight: 46)
+            .background {
+                if selected {
+                    Capsule(style: .continuous).fill(accent)
+                }
+            }
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(item.label)
+        .accessibilityAddTraits(selected ? [.isSelected] : [])
     }
 }
 
@@ -53,7 +134,7 @@ struct BulbsTab: View {
     }
 
     private var allPowerSection: some View {
-        Section("Control") {
+        Section {
             HStack {
                 Button("All on") { model.allOn() }
                     .buttonStyle(.borderedProminent)
@@ -61,6 +142,7 @@ struct BulbsTab: View {
                 Button("All off", role: .destructive) { model.turnOff(source: "All off") }
                     .buttonStyle(.bordered)
             }
+            .listRowSeparator(.hidden)
         }
     }
 
@@ -72,20 +154,6 @@ struct BulbsTab: View {
             .onDelete { offsets in
                 model.deleteBulbs(at: offsets)
             }
-
-            if model.settings.bulbs.count < 6 {
-                NavigationLink {
-                    AddBulbView(model: model)
-                } label: {
-                    Label("Add bulb", systemImage: "plus.circle")
-                }
-            }
-
-            NavigationLink {
-                BulbFinderView(model: model)
-            } label: {
-                Label("Find my bulb", systemImage: "wifi")
-            }
         } header: {
             HStack {
                 Text("Bulbs")
@@ -95,7 +163,7 @@ struct BulbsTab: View {
                     .foregroundColor(.secondary)
             }
         } footer: {
-            Text("Your phone and the bulbs must be on the same Wi-Fi. Swipe a bulb to remove it.")
+            Text("Your phone and the bulbs must be on the same Wi-Fi. Swipe a bulb to remove it. Add bulbs in Settings.")
         }
     }
 }
@@ -110,14 +178,11 @@ struct MainTab: View {
     var body: some View {
         NavigationStack {
             List {
-                powerSection
                 modeSection
                 if model.settings.mode == .oneColor {
                     oneColorSection
                 }
-                brightnessSection
                 if model.settings.mode == .scene {
-                    speedSection
                     styleSection
                     colorSection
                     sceneSection
@@ -129,6 +194,9 @@ struct MainTab: View {
                 ToolbarItem(placement: .navigationBarTrailing) {
                     EditButton()
                 }
+            }
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                controlPanel
             }
             .alert("Name this scene", isPresented: $showSceneNamePrompt) {
                 TextField("Scene name", text: $newSceneName)
@@ -143,18 +211,55 @@ struct MainTab: View {
         }
     }
 
-    private var powerSection: some View {
-        Section("Control") {
-            HStack {
-                Button("Start") { model.turnOn() }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(model.settings.colors.isEmpty)
-                Spacer()
-                Button("Stop") { model.stopMainScene() }
-                    .buttonStyle(.bordered)
-                    .disabled(!model.canStopScene)
+    private var controlPanel: some View {
+        VStack(spacing: 10) {
+            HStack(spacing: 10) {
+                Button {
+                    model.turnOn()
+                } label: {
+                    Text("Start")
+                        .font(.headline)
+                        .frame(maxWidth: .infinity, minHeight: 46)
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(model.settings.colors.isEmpty)
+
+                Button {
+                    model.stopMainScene()
+                } label: {
+                    Text("Stop")
+                        .font(.headline)
+                        .frame(maxWidth: .infinity, minHeight: 46)
+                }
+                .buttonStyle(.bordered)
+                .disabled(!model.canStopScene)
             }
+
+            ValueWheel(
+                title: "Brightness",
+                range: 1...100,
+                unit: "%",
+                value: Binding(
+                    get: { model.settings.brightness },
+                    set: { model.settings.brightness = $0 }
+                )
+            )
+
+            ValueWheel(
+                title: "Time for each color",
+                range: 2...60,
+                unit: " sec",
+                value: Binding(
+                    get: { model.settings.speed },
+                    set: { model.settings.speed = $0 }
+                )
+            )
         }
+        .padding(.horizontal, 16)
+        .padding(.top, 10)
+        .padding(.bottom, 8)
+        .background(.bar)
+        .overlay(alignment: .top) { Divider() }
     }
 
     private var modeSection: some View {
@@ -172,44 +277,7 @@ struct MainTab: View {
     private var oneColorSection: some View {
         Section("One color") {
             ColorPicker("Color", selection: model.mainColorBinding, supportsOpacity: false)
-        }
-    }
-
-    private var brightnessSection: some View {
-        Section("Brightness") {
-            HStack {
-                Text("How bright")
-                Spacer()
-                Text("\(Int(model.settings.brightness))%")
-                    .foregroundColor(.secondary)
-            }
-            Slider(
-                value: Binding(
-                    get: { model.settings.brightness },
-                    set: { model.settings.brightness = $0 }
-                ),
-                in: 10...100,
-                step: 1
-            )
-        }
-    }
-
-    private var speedSection: some View {
-        Section("Speed") {
-            HStack {
-                Text("Time for each color")
-                Spacer()
-                Text("\(Int(model.settings.speed)) sec")
-                    .foregroundColor(.secondary)
-            }
-            Slider(
-                value: Binding(
-                    get: { model.settings.speed },
-                    set: { model.settings.speed = $0 }
-                ),
-                in: 2...60,
-                step: 1
-            )
+                .font(.title3)
         }
     }
 
@@ -230,23 +298,18 @@ struct MainTab: View {
 
     private var colorSection: some View {
         Section {
-            ForEach(model.settings.colors) { color in
-                ColorRow(binding: model.colorBinding(for: color.id))
-            }
-            .onDelete { offsets in
-                model.deleteColors(at: offsets)
-            }
-            .onMove { source, destination in
-                model.moveColors(from: source, to: destination)
-            }
-
-            if model.settings.colors.count < 12 {
-                Button {
-                    model.addColor()
-                } label: {
-                    Label("Add a color", systemImage: "plus.circle")
-                }
-            }
+            ColorGrid(
+                colors: model.settings.colors,
+                maxCount: 12,
+                binding: { model.colorBinding(for: $0) },
+                onAdd: { model.addColor() },
+                onDuplicate: { model.duplicateColor(id: $0) },
+                onMoveLeft: { model.moveColor(id: $0, by: -1) },
+                onMoveRight: { model.moveColor(id: $0, by: 1) },
+                onDelete: { model.deleteColor(id: $0) }
+            )
+            .listRowInsets(EdgeInsets(top: 12, leading: 16, bottom: 12, trailing: 16))
+            .listRowSeparator(.hidden)
         } header: {
             HStack {
                 Text("Colors")
@@ -256,7 +319,7 @@ struct MainTab: View {
                     .foregroundColor(.secondary)
             }
         } footer: {
-            Text("Drag a color up or down to change the order. The bulb follows them in this order.")
+            Text("Tap a color to change it. Long press a color to duplicate, move or delete it. The bulb follows them in this order.")
         }
     }
 
@@ -303,11 +366,46 @@ struct SettingsTab: View {
     var body: some View {
         NavigationStack {
             List {
+                bulbsSection
+                accentSection
                 backgroundSection
                 logSection
             }
             .listStyle(.insetGrouped)
             .navigationTitle("Settings")
+        }
+    }
+
+    private var bulbsSection: some View {
+        Section {
+            if model.settings.bulbs.count < 6 {
+                NavigationLink {
+                    AddBulbView(model: model)
+                } label: {
+                    Label("Add bulb", systemImage: "plus.circle")
+                }
+            }
+
+            NavigationLink {
+                BulbFinderView(model: model)
+            } label: {
+                Label("Find my bulb", systemImage: "wifi")
+            }
+        } header: {
+            Text("Bulbs")
+        }
+    }
+
+    private var accentSection: some View {
+        Section {
+            AccentSquares(color: accentBinding)
+                .listRowInsets(EdgeInsets(top: 12, leading: 16, bottom: 12, trailing: 16))
+
+            ColorPicker("Custom color", selection: accentBinding, supportsOpacity: false)
+        } header: {
+            Text("Accent color")
+        } footer: {
+            Text("This color is used for the selected tab, the wheel markers, buttons and switches. The bulb power button keeps its own colors.")
         }
     }
 
@@ -343,5 +441,12 @@ struct SettingsTab: View {
                 Label("Log", systemImage: "doc.text")
             }
         }
+    }
+
+    private var accentBinding: Binding<Color> {
+        Binding(
+            get: { model.settings.accentColor.color },
+            set: { model.settings.accentColor.update(from: $0) }
+        )
     }
 }

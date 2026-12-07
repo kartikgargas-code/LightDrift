@@ -9,9 +9,16 @@ struct BulbRow: View {
         VStack(alignment: .leading, spacing: 10) {
             heading
             powerControl
-            followPicker
+            FollowsControl(followsMain: Binding(
+                get: { bulb.followsMain },
+                set: { model.setFollowsMain(bulb.id, $0) }
+            ))
         }
-        .padding(.vertical, 4)
+        .padding(.vertical, 6)
+        .contentShape(Rectangle())
+        .onTapGesture {
+            if !bulb.followsMain { openMine = true }
+        }
         .background(
             NavigationLink(isActive: $openMine) {
                 BulbOwnColorsView(model: model, id: bulb.id)
@@ -20,6 +27,8 @@ struct BulbRow: View {
             }
             .hidden()
         )
+        .accessibilityElement(children: .contain)
+        .accessibilityHint(bulb.followsMain ? "" : "Opens this bulb's colors")
     }
 
     private var heading: some View {
@@ -37,12 +46,6 @@ struct BulbRow: View {
                     .foregroundColor(.secondary)
             }
         }
-        .contentShape(Rectangle())
-        .onTapGesture {
-            if !bulb.followsMain { openMine = true }
-        }
-        .accessibilityElement(children: .combine)
-        .accessibilityHint(bulb.followsMain ? "" : "Opens this bulb's colors")
     }
 
     private var powerControl: some View {
@@ -77,18 +80,6 @@ struct BulbRow: View {
         }
         return "\(bulb.name) is \(on ? "on" : "off")"
     }
-
-    private var followPicker: some View {
-        Picker("Which colors", selection: Binding(
-            get: { bulb.followsMain },
-            set: { model.setFollowsMain(bulb.id, $0) }
-        )) {
-            Text("Main").tag(true)
-            Text("My").tag(false)
-        }
-        .pickerStyle(.segmented)
-        .labelsHidden()
-    }
 }
 
 struct BulbOwnColorsView: View {
@@ -110,23 +101,26 @@ struct BulbOwnColorsView: View {
         }
         .listStyle(.insetGrouped)
         .navigationTitle(bulb?.name ?? "My colors")
-        .toolbar { EditButton() }
     }
 
     private func colorSection(_ bulb: BulbDevice) -> some View {
-        Section("Colors (\(bulb.ownColors.count) of 12)") {
-            ForEach(bulb.ownColors) { color in
-                ColorRow(binding: model.ownColorBinding(for: id, colorID: color.id))
-            }
-            .onDelete { model.deleteOwnColors(for: id, at: $0) }
-            .onMove { model.moveOwnColors(for: id, from: $0, to: $1) }
-            if bulb.ownColors.count < 12 {
-                Button {
-                    model.addOwnColor(for: id)
-                } label: {
-                    Label("Add a color", systemImage: "plus.circle")
-                }
-            }
+        Section {
+            ColorGrid(
+                colors: bulb.ownColors,
+                maxCount: 12,
+                binding: { model.ownColorBinding(for: id, colorID: $0) },
+                onAdd: { model.addOwnColor(for: id) },
+                onDuplicate: { model.duplicateOwnColor(for: id, colorID: $0) },
+                onMoveLeft: { model.moveOwnColor(for: id, colorID: $0, by: -1) },
+                onMoveRight: { model.moveOwnColor(for: id, colorID: $0, by: 1) },
+                onDelete: { model.deleteOwnColor(for: id, colorID: $0) }
+            )
+            .listRowInsets(EdgeInsets(top: 12, leading: 16, bottom: 12, trailing: 16))
+            .listRowSeparator(.hidden)
+        } header: {
+            Text("Colors (\(bulb.ownColors.count) of 12)")
+        } footer: {
+            Text("Tap a color to change it. Long press a color to duplicate, move or delete it.")
         }
     }
 
@@ -140,24 +134,24 @@ struct BulbOwnColorsView: View {
     }
 
     private func speedSection(_ bulb: BulbDevice) -> some View {
-        Section("Speed") {
-            HStack {
-                Text("Time for each color")
-                Spacer()
-                Text("\(Int(bulb.ownSpeed)) sec").foregroundColor(.secondary)
-            }
-            Slider(value: model.ownSpeedBinding(for: id), in: 2...60, step: 1)
+        Section("Time for each color") {
+            ValueWheel(
+                title: "Seconds",
+                range: 2...60,
+                unit: " sec",
+                value: model.ownSpeedBinding(for: id)
+            )
         }
     }
 
     private func brightnessSection(_ bulb: BulbDevice) -> some View {
         Section("Brightness") {
-            HStack {
-                Text("How bright")
-                Spacer()
-                Text("\(Int(bulb.ownBrightness))%").foregroundColor(.secondary)
-            }
-            Slider(value: model.ownBrightnessBinding(for: id), in: 10...100, step: 1)
+            ValueWheel(
+                title: "Percent",
+                range: 1...100,
+                unit: "%",
+                value: model.ownBrightnessBinding(for: id)
+            )
         }
     }
 }

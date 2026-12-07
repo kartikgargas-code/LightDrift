@@ -3,7 +3,7 @@ name: LightDrift
 options:
   bundleIdPrefix: com.lightdrift
   deploymentTarget:
-    iOS: "16.0"
+    iOS: "17.0"
 
 settings:
   base:
@@ -15,7 +15,7 @@ targets:
   LightDrift:
     type: application
     platform: iOS
-    deploymentTarget: "16.0"
+    deploymentTarget: "17.0"
     sources:
       - LightDrift/Sources
     resources:
