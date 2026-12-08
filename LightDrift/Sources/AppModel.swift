@@ -638,6 +638,10 @@ final class AppModel: ObservableObject {
         }
     }
 
+    func flushPendingFlows() {
+        sessions.forEach { $0.flushPendingFlow() }
+    }
+
     private func storeDevice(_ device: BulbDevice) {
         guard let index = settings.bulbs.firstIndex(where: { $0.id == device.id }) else { return }
         guard settings.bulbs[index].mac != device.mac else { return }
@@ -681,7 +685,7 @@ final class AppModel: ObservableObject {
     private func checkLostWiZBulbs() {
         let now = Date()
         let lost = sessions.filter { session in
-            session.kind == .wiz && now.timeIntervalSince(session.lastHeardAt) >= 15
+            session.kind == .wiz && !session.isHeldOffByMe && now.timeIntervalSince(session.lastHeardAt) >= 15
         }
         guard !lost.isEmpty else { return }
         guard !wizScanInProgress else { return }

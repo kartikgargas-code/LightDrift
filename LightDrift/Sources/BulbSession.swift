@@ -86,6 +86,7 @@ final class BulbSession: ObservableObject, Identifiable {
     var address: String { device.address }
     var displayName: String { device.name }
     var mac: String? { device.mac }
+    var isHeldOffByMe: Bool { heldOff }
     var displayedPower: Bool? { isReachable ? (intendedPower ?? actualPower) : nil }
 
     init(device: BulbDevice) {
@@ -216,7 +217,7 @@ final class BulbSession: ObservableObject, Identifiable {
             if baseChanged || !wasRunning {
                 scheduleFlow(delay: 0.3, reason: "main control changed")
             } else if brightnessOnly {
-                scheduleFlow(delay: 0.4, reason: "brightness slider")
+                scheduleFlow(delay: 0.3, reason: "brightness slider")
             }
         } else {
             scheduleFallbackStep()
@@ -870,11 +871,25 @@ final class BulbSession: ObservableObject, Identifiable {
 
     private func scheduleFlow(delay: TimeInterval = 0.6, reason: String = "main control changed") {
         flowWork?.cancel()
+        discardQueuedFlows()
         guard sceneRunning, !heldOff, !flowUnsupported, !solid, !isQuotaPaused() else { return }
         flowPendingReason = reason
         let work = DispatchWorkItem { [weak self] in self?.startFlowIfReady() }
         flowWork = work
         DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+    }
+
+    func flushPendingFlow() {
+        guard flowWork != nil else { return }
+        flowWork?.cancel()
+        startFlowIfReady()
+    }
+
+    private func discardQueuedFlows() {
+        for item in yeelightQueue where item.kind == .flow {
+            if let id = item.payload["id"] as? Int { commandNames.removeValue(forKey: id) }
+        }
+        yeelightQueue.removeAll { $0.kind == .flow }
     }
 
     /// One start_cf per change: the flow then runs on the bulb by itself, even if the app is closed.
@@ -891,10 +906,9 @@ final class BulbSession: ObservableObject, Identifiable {
         }
         let signature = "\(paletteSignature)|flow|\(expression)"
         if flowActive && signature == flowSignature { return }
-        if flowActive {
-            sendYeelight(["method": "stop_cf", "params": [Any]()], label: "stop flow (\(reason))", kind: .power)
+        if !flowActive || (intendedPower ?? actualPower) != true {
+            sendYeelight(["method": "set_power", "params": ["on", "smooth", 500]], label: "on (\(reason))", kind: .power)
         }
-        sendYeelight(["method": "set_power", "params": ["on", "smooth", 500]], label: "on (\(reason))", kind: .power)
         flowStartReplyID = sendYeelight(
             ["method": "start_cf", "params": [0, 1, expression]],
             label: "start flow (\(reason))",
@@ -909,6 +923,7 @@ final class BulbSession: ObservableObject, Identifiable {
         let hadFlow = flowActive || flowWork != nil
         flowWork?.cancel()
         flowWork = nil
+        discardQueuedFlows()
         flowActive = false
         flowSignature = ""
         flowStartReplyID = nil

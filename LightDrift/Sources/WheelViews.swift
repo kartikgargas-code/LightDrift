@@ -18,7 +18,6 @@ struct ValueWheel: View {
     @State private var dragStartValue = 0
     @State private var lastHaptic = Date.distantPast
     @State private var haptics = UISelectionFeedbackGenerator()
-    @State private var commitWork: DispatchWorkItem?
 
     private let stepWidth: CGFloat = 8
     private let rowHeight: CGFloat = 56
@@ -122,15 +121,13 @@ struct ValueWheel: View {
     }
 
     /// Left to right raises the value and right to left lowers it, like the ruler it draws.
-    /// The model is only written 250 ms after the finger stops.
+    /// The model is written once when the finger lifts.
     private var drag: some Gesture {
         DragGesture(minimumDistance: 2)
             .onChanged { gesture in
                 if dragStart == nil {
                     dragStart = shown
                     dragStartValue = shown
-                    commitWork?.cancel()
-                    commitWork = nil
                 }
                 guard let start = dragStart else { return }
                 let steps = Int((gesture.translation.width / stepWidth).rounded())
@@ -143,10 +140,7 @@ struct ValueWheel: View {
                 dragStart = nil
                 let final = shown
                 guard final != dragStartValue else { return }
-                commitWork?.cancel()
-                let work = DispatchWorkItem { onChange(Double(final)) }
-                commitWork = work
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.25, execute: work)
+                onChange(Double(final))
             }
     }
 

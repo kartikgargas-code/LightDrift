@@ -101,8 +101,8 @@ struct ColorGrid: View {
 }
 
 /// Apple's own color picker, presented straight from the screen the user is on.
-/// Presented this way it keeps its own close button and fills the sheet, so no empty
-/// area is left at the bottom. Every change is written through as the finger moves.
+/// Presented this way it keeps its own close button and saved swatches in a compact sheet.
+/// Every change is written through as the finger moves.
 final class ColorPickerPresenter: NSObject, UIColorPickerViewControllerDelegate {
     static let shared = ColorPickerPresenter()
 
@@ -117,6 +117,10 @@ final class ColorPickerPresenter: NSObject, UIColorPickerViewControllerDelegate 
         picker.selectedColor = UIColor(startingColor)
         picker.delegate = self
         picker.modalPresentationStyle = .pageSheet
+        if let sheet = picker.sheetPresentationController {
+            sheet.detents = [.medium()]
+            sheet.prefersGrabberVisible = true
+        }
         host.present(picker, animated: true)
     }
 

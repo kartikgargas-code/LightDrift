@@ -53,7 +53,7 @@ struct ContentView: View {
         Group {
             switch tab {
             case .bulbs:
-                BulbsTab(model: model)
+                BulbsTab(model: model, showMain: { tab = .main })
             case .main:
                 MainTab(model: model)
             case .settings:
@@ -221,6 +221,7 @@ struct ListBottomSpacer: View {
 
 struct BulbsTab: View {
     @ObservedObject var model: AppModel
+    let showMain: () -> Void
 
     var body: some View {
         NavigationStack {
@@ -270,7 +271,7 @@ struct BulbsTab: View {
                     if index > 0 {
                         Divider().padding(.vertical, 4)
                     }
-                    BulbRow(model: model, bulb: bulb)
+                    BulbRow(model: model, bulb: bulb, showMain: showMain)
                         .contextMenu {
                             Button(role: .destructive) {
                                 model.deleteBulbs(at: IndexSet(integer: index))
@@ -414,7 +415,10 @@ struct MainControlPanel: View {
                 range: 1...100,
                 unit: "%",
                 value: model.settings.brightness,
-                onChange: { model.settings.brightness = $0 }
+                onChange: {
+                    model.settings.brightness = $0
+                    model.flushPendingFlows()
+                }
             )
 
             ValueWheel(
@@ -422,7 +426,10 @@ struct MainControlPanel: View {
                 range: 2...60,
                 unit: " sec",
                 value: model.settings.speed,
-                onChange: { model.settings.speed = $0 }
+                onChange: {
+                    model.settings.speed = $0
+                    model.flushPendingFlows()
+                }
             )
         }
         .padding(.horizontal, 12)

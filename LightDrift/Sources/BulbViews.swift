@@ -3,6 +3,7 @@ import SwiftUI
 struct BulbRow: View {
     @ObservedObject var model: AppModel
     let bulb: BulbDevice
+    let showMain: () -> Void
     @State private var openMine = false
 
     var body: some View {
@@ -17,7 +18,7 @@ struct BulbRow: View {
         .padding(.vertical, 6)
         .contentShape(Rectangle())
         .onTapGesture {
-            if !bulb.followsMain { openMine = true }
+            if bulb.followsMain { showMain() } else { openMine = true }
         }
         .background(
             NavigationLink(isActive: $openMine) {
@@ -28,7 +29,7 @@ struct BulbRow: View {
             .hidden()
         )
         .accessibilityElement(children: .contain)
-        .accessibilityHint(bulb.followsMain ? "" : "Opens this bulb's colors")
+        .accessibilityHint(bulb.followsMain ? "Opens Main" : "Opens this bulb's colors")
     }
 
     private var heading: some View {
@@ -40,11 +41,9 @@ struct BulbRow: View {
                     .foregroundColor(.secondary)
             }
             Spacer()
-            if !bulb.followsMain {
-                Image(systemName: "chevron.right")
-                    .font(.footnote)
-                    .foregroundColor(.secondary)
-            }
+            Image(systemName: "chevron.right")
+                .font(.footnote)
+                .foregroundColor(.secondary)
         }
     }
 
@@ -149,6 +148,7 @@ struct BulbOwnColorsView: View {
                 onChange: { newValue in
                     var speed = model.ownSpeedBinding(for: id)
                     speed.wrappedValue = newValue
+                    model.flushPendingFlows()
                 }
             )
         }
@@ -164,6 +164,7 @@ struct BulbOwnColorsView: View {
                 onChange: { newValue in
                     var brightness = model.ownBrightnessBinding(for: id)
                     brightness.wrappedValue = newValue
+                    model.flushPendingFlows()
                 }
             )
         }
