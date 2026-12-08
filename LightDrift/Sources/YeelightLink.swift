@@ -18,6 +18,7 @@ final class YeelightLink {
     var onFailure: ((String) -> Void)?
     var onSent: ((String, String) -> Void)?
     var onSkipped: ((String, String) -> Void)?
+    var onWrote: ((String) -> Void)?
 
     init(name: String) {
         self.name = name
@@ -57,6 +58,7 @@ final class YeelightLink {
             message.append(contentsOf: [0x0d, 0x0a])
             conn.send(content: message, completion: .contentProcessed { _ in })
             self.sent(label)
+            self.wrote(label)
         }
     }
 
@@ -106,6 +108,7 @@ final class YeelightLink {
                     message.append(contentsOf: [0x0d, 0x0a])
                     conn.send(content: message, completion: .contentProcessed { _ in })
                     self.sent(label)
+                    self.wrote(label)
                 }
                 self.logState("ready")
             case .failed(let error):
@@ -219,6 +222,10 @@ final class YeelightLink {
 
     private func skip(_ label: String, reason: String) {
         DispatchQueue.main.async { self.onSkipped?(label, reason) }
+    }
+
+    private func wrote(_ label: String) {
+        DispatchQueue.main.async { self.onWrote?(label) }
     }
 
     private func discardPending(reason: String) {

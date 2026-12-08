@@ -76,6 +76,10 @@ final class BulbSession: ObservableObject, Identifiable {
     private var lastColorLogAt = Date.distantPast
     private var commandNames: [Int: String] = [:]
     private var powerIntentAt: Date?
+    private var lastConnectionState = "none"
+    private var lastConnectAt = Date.distantPast
+    private var yeelightTiming: [String: YeelightTiming] = [:]
+    private var powerRetryWorkItems: [Int: DispatchWorkItem] = [:]
 
     var kind: BulbKind { device.kind }
     var address: String { device.address }
@@ -120,6 +124,7 @@ final class BulbSession: ObservableObject, Identifiable {
         yeelight?.onSent = { [weak self] label, address in self?.commandSent(label, address: address) }
         wiz?.onSkipped = { [weak self] label, reason in self?.commandSkipped(label, reason: reason) }
         yeelight?.onSkipped = { [weak self] label, reason in self?.commandSkipped(label, reason: reason) }
+        yeelight?.onWrote = { [weak self] label in self?.noteYeelightWrite(label) }
 
         connectFresh(reason: "app started")
         startTimer()
@@ -289,7 +294,7 @@ final class BulbSession: ObservableObject, Identifiable {
             wiz?.send(BulbCommand.off(), label: "off (power button)")
         } else {
             stopFlow(force: true, reason: "power button")
-            sendYeelight(["method": "set_power", "params": ["off", "smooth", 500]], label: "off (power button)", kind: .power)
+            sendYeelight(["method": "set_power", "params": ["off", "sudden", 0]], label: "off (power button)", kind: .power)
         }
     }
 
@@ -332,6 +337,8 @@ final class BulbSession: ObservableObject, Identifiable {
         stopFlow()
         timer?.invalidate()
         timer = nil
+        for (_, work) in powerRetryWorkItems { work.cancel() }
+        powerRetryWorkItems.removeAll()
         wiz?.cancel()
         yeelight?.cancel()
     }
@@ -603,8 +610,13 @@ final class BulbSession: ObservableObject, Identifiable {
     private func handleYeelightReply(id: Int, result: Any?, text: String) {
         let isFlowReply = id == flowStartReplyID
         let isFlowCheck = id == flowCheckReplyID
-        let name = id == statusID ? "status" : commandNames.removeValue(forKey: id) ?? "command"
+        let label = id == statusID ? "status" : commandNames.removeValue(forKey: id)
+        let name = label ?? "command"
         let lowered = text.lowercased()
+
+        if let label = label, let timing = yeelightTiming.removeValue(forKey: label) {
+            log("\(label) reply \(Int(Date().timeIntervalSince(timing.tappedAt) * 1000)) ms after the tap")
+        }
 
         if lowered.contains("quota") {
             log("\(name) reply: \(String(text.prefix(100)))")
@@ -676,6 +688,7 @@ final class BulbSession: ObservableObject, Identifiable {
     // MARK: - Shared connection state
 
     private func handleState(_ state: String) {
+        lastConnectionState = state
         connectionReady = state == "ready"
         if connectionReady {
             connectionWaitReported = false
@@ -752,6 +765,7 @@ final class BulbSession: ObservableObject, Identifiable {
         notReadySince = nil
         consecutiveMisses = 0
         lastProbeAt = Date()
+        lastConnectAt = Date()
         guard !device.address.trimmingCharacters(in: .whitespaces).isEmpty else { return }
         log("fresh connection needed: \(reason)")
         if device.kind == .wiz {
@@ -926,6 +940,60 @@ final class BulbSession: ObservableObject, Identifiable {
         return true
     }
 
+    /// Power commands (on, off, stop_cf) skip the queue and the rate limit entirely: they go first,
+    /// on a fresh connection if the one held is stale, and are retried once if nothing comes back.
+    @discardableResult
+    private func sendYeelightPriority(_ command: [String: Any], label: String) -> Int {
+        let id = nextCommandID()
+        var payload = command
+        payload["id"] = id
+        commandNames[id] = label
+
+        let now = Date()
+        let silence = now.timeIntervalSince(lastHeardAt)
+        yeelightTiming[label] = YeelightTiming(label: label, tappedAt: now, state: lastConnectionState, silence: silence)
+        log("\(label) tapped, connection \(lastConnectionState), quiet \(Int(silence * 1000)) ms")
+
+        guard !isQuotaPaused() else {
+            log("\(label) held back: quota pause")
+            return id
+        }
+
+        let needsFresh = !connectionReady || silence > 10
+        let justConnected = now.timeIntervalSince(lastConnectAt) < 1.0
+        if needsFresh && !justConnected {
+            let why = connectionReady ? "nothing heard for \(Int(silence)) s" : "connection not ready"
+            log("\(label) opening a fresh connection first (\(why))")
+            connectFresh(reason: "power command needs a fresh connection")
+        }
+
+        yeelightSendTimes.append(now)
+        yeelight?.send(payload, label: label)
+        schedulePowerRetry(id: id, label: label, payload: payload)
+        return id
+    }
+
+    /// One retry only: if the command was not answered in 1.5 seconds, reconnect and send it again.
+    private func schedulePowerRetry(id: Int, label: String, payload: [String: Any]) {
+        let work = DispatchWorkItem { [weak self] in
+            guard let self = self, !self.isStopped else { return }
+            self.powerRetryWorkItems.removeValue(forKey: id)
+            guard self.commandNames[id] != nil else { return }
+            guard !self.isQuotaPaused() else { return }
+            self.log("no reply to \(label) within 1.5 s, opening a fresh connection and sending it once more")
+            self.connectFresh(reason: "the power command was not answered")
+            self.yeelightSendTimes.append(Date())
+            self.yeelight?.send(payload, label: label)
+        }
+        powerRetryWorkItems[id] = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5, execute: work)
+    }
+
+    private func noteYeelightWrite(_ label: String) {
+        guard let timing = yeelightTiming[label] else { return }
+        log("\(label) written \(Int(Date().timeIntervalSince(timing.tappedAt) * 1000)) ms after the tap")
+    }
+
     // MARK: - Yeelight send queue
     //
     // Every command to a Yeelight bulb goes through one queue: an average of 20 commands a minute
@@ -1025,6 +1093,9 @@ final class BulbSession: ObservableObject, Identifiable {
 
     @discardableResult
     private func sendYeelight(_ command: [String: Any], label: String, kind: YeelightKind = .color, fixedID: Int? = nil) -> Int {
+        if kind == .power {
+            return sendYeelightPriority(command, label: label)
+        }
         let id = fixedID ?? nextCommandID()
         var payload = command
         payload["id"] = id
@@ -1098,4 +1169,11 @@ private struct YeelightOutgoing {
     let label: String
     let kind: YeelightKind
     let queuedAt: Date
+}
+
+private struct YeelightTiming {
+    let label: String
+    let tappedAt: Date
+    let state: String
+    let silence: TimeInterval
 }
