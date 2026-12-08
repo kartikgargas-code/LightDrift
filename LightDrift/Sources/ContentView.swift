@@ -1,6 +1,19 @@
 import SwiftUI
 import UIKit
 
+enum ControlSize {
+    static let cardRadius: CGFloat = 20
+    static let cardPadding: CGFloat = 16
+    static let square: CGFloat = 37
+    static let squareRadius: CGFloat = 8
+    static let squareSpacing: CGFloat = 6
+    static let buttonHeight: CGFloat = 44
+    static let buttonRadius: CGFloat = 12
+    static let switchHeight: CGFloat = 54
+    static let bulbDot: CGFloat = 21
+    static let margin: CGFloat = 16
+}
+
 struct ContentView: View {
     @StateObject private var model = AppModel()
     @State private var tab: AppTab = .bulbs
@@ -202,10 +215,10 @@ struct ControlCard<Content: View>: View {
 
     var body: some View {
         content
-            .padding(16)
+            .padding(ControlSize.cardPadding)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(
-                RoundedRectangle(cornerRadius: 20, style: .continuous)
+                RoundedRectangle(cornerRadius: ControlSize.cardRadius, style: .continuous)
                     .fill(Color(UIColor.secondarySystemGroupedBackground))
             )
     }
@@ -236,13 +249,13 @@ struct BulbsTab: View {
                         subtitle
                         bulbSection(cardHeight: heightForCards(in: geometry.size.height))
                     }
-                    .padding(.horizontal, 16)
+                    .padding(.horizontal, ControlSize.margin)
                     .padding(.top, 8)
                     .padding(.bottom, 16)
                 }
             }
             quickActions
-                .padding(.horizontal, 16)
+                .padding(.horizontal, ControlSize.margin)
                 .padding(.vertical, 8)
                 .background(.bar)
         }
@@ -315,15 +328,39 @@ struct BulbsTab: View {
 
 // MARK: - Main controls
 
+/// Both editors reserve real space for the fixed controls below their scrolling cards.
+struct SceneControlLayout<Cards: View, Panel: View>: View {
+    let cards: Cards
+    let panel: (CGFloat) -> Panel
+
+    init(@ViewBuilder cards: () -> Cards, @ViewBuilder panel: @escaping (CGFloat) -> Panel) {
+        self.cards = cards()
+        self.panel = panel
+    }
+
+    var body: some View {
+        GeometryReader { geometry in
+            VStack(spacing: 0) {
+                ScrollView {
+                    cards
+                        .padding(.horizontal, ControlSize.margin)
+                        .padding(.top, 8)
+                        .padding(.bottom, 36)
+                }
+                panel(min(260, max(185, geometry.size.height * 0.34)))
+            }
+        }
+    }
+}
+
 struct MainControlsView: View {
     @ObservedObject var model: AppModel
     @State private var showSceneNamePrompt = false
     @State private var newSceneName = ""
 
     var body: some View {
-        VStack(spacing: 0) {
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 14) {
+        SceneControlLayout {
+                LazyVStack(alignment: .leading, spacing: 12) {
                     modeSection
                     if model.settings.mode == .oneColor {
                         oneColorSection
@@ -334,11 +371,8 @@ struct MainControlsView: View {
                         sceneSection
                     }
                 }
-                .padding(.horizontal, 16)
-                .padding(.top, 8)
-                .padding(.bottom, 28)
-            }
-            MainControlPanel(model: model) {
+        } panel: { sliderHeight in
+            MainControlPanel(model: model, sliderHeight: sliderHeight) {
                 newSceneName = ""
                 showSceneNamePrompt = true
             }
@@ -358,14 +392,10 @@ struct MainControlsView: View {
 
     private var modeSection: some View {
         SettingsGroup(title: "Mode") {
-            Picker("Mode", selection: Binding(
+            ModeSelector(mode: Binding(
                 get: { model.settings.mode },
                 set: { model.setMode($0) }
-            )) {
-                ForEach(ControlMode.allCases) { mode in Text(mode.label).tag(mode) }
-            }
-            .pickerStyle(.segmented)
-            .labelsHidden()
+            ))
         }
     }
 
@@ -430,6 +460,7 @@ struct MainControlsView: View {
 /// Fixed controls below Main's scrolling colors and scenes.
 struct MainControlPanel: View {
     @ObservedObject var model: AppModel
+    let sliderHeight: CGFloat
     let onSaveScene: () -> Void
 
     var body: some View {
@@ -439,13 +470,13 @@ struct MainControlPanel: View {
             if model.settings.mode == .scene {
                 Button(action: onSaveScene) {
                     Label("Save Scene", systemImage: "square.and.arrow.down")
-                        .frame(maxWidth: .infinity, minHeight: 44)
+                        .frame(maxWidth: .infinity, minHeight: ControlSize.buttonHeight)
                 }
                 .buttonStyle(.bordered)
                 .disabled(model.settings.scenes.count >= 10)
             }
         }
-        .padding(.horizontal, 12)
+        .padding(.horizontal, ControlSize.margin)
         .padding(.top, 6)
         .padding(.bottom, 6)
         .background(.bar)
@@ -458,10 +489,12 @@ struct MainControlPanel: View {
                 model.settings.brightness = $0
                 model.flushPendingFlows()
             }
+            .frame(height: sliderHeight)
             VerticalValueWheel(title: "Time for each color", range: 2...60, unit: " sec", value: model.settings.speed) {
                 model.settings.speed = $0
                 model.flushPendingFlows()
             }
+            .frame(height: sliderHeight)
         }
     }
 
@@ -472,7 +505,7 @@ struct MainControlPanel: View {
             } label: {
                 Text("Start")
                     .font(.headline)
-                    .frame(maxWidth: .infinity, minHeight: 48)
+                    .frame(maxWidth: .infinity, minHeight: ControlSize.buttonHeight)
             }
             .buttonStyle(.borderedProminent)
             .disabled(model.settings.colors.isEmpty)
@@ -482,13 +515,13 @@ struct MainControlPanel: View {
             } label: {
                 Text("Stop")
                     .font(.headline)
-                    .frame(maxWidth: .infinity, minHeight: 48)
+                    .frame(maxWidth: .infinity, minHeight: ControlSize.buttonHeight)
             }
             .buttonStyle(.bordered)
             .tint(.offPower)
             .disabled(!model.canStopScene)
         }
-        .frame(height: 48)
+        .frame(height: ControlSize.buttonHeight)
     }
 }
 
@@ -509,9 +542,9 @@ struct SettingsTab: View {
                     .foregroundColor(.secondary)
                     .frame(maxWidth: .infinity)
             }
-            .padding(.horizontal, 16)
+            .padding(.horizontal, ControlSize.margin)
             .padding(.top, 8)
-            .padding(.bottom, 28)
+            .padding(.bottom, 100)
         }
         .navigationTitle("Settings")
     }

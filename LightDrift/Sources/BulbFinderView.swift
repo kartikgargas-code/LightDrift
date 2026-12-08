@@ -1,7 +1,18 @@
 import SwiftUI
+import UIKit
+
+private struct FoundButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .background(configuration.isPressed ? Color.accentColor.opacity(0.2) : Color.clear)
+            .clipShape(RoundedRectangle(cornerRadius: ControlSize.buttonRadius))
+    }
+}
 
 struct BulbFinderView: View {
     @ObservedObject var model: AppModel
+    @State private var added = Set<String>()
+    @State private var failed = Set<String>()
 
     var body: some View {
         List {
@@ -29,10 +40,19 @@ struct BulbFinderView: View {
 
                 ForEach(model.foundBulbs) { bulb in
                     Button {
-                        model.useFoundBulb(bulb, kind: model.finderKind)
+                        guard !added.contains(bulb.address) else { return }
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        if model.useFoundBulb(bulb, kind: model.finderKind) {
+                            added.insert(bulb.address)
+                            failed.remove(bulb.address)
+                        } else {
+                            failed.insert(bulb.address)
+                        }
                     } label: {
                         foundRow(bulb)
                     }
+                    .buttonStyle(FoundButtonStyle())
+                    .disabled(added.contains(bulb.address))
                 }
             } header: {
                 Text("Found")
@@ -42,6 +62,8 @@ struct BulbFinderView: View {
         .toolbar {
             ToolbarItem(placement: .navigationBarTrailing) {
                 Button("Search again") {
+                    added.removeAll()
+                    failed.removeAll()
                     model.findBulbs()
                 }
                 .disabled(model.isFindingBulbs)
@@ -51,6 +73,8 @@ struct BulbFinderView: View {
             model.findBulbs()
         }
         .onChange(of: model.finderKind) { _ in
+            added.removeAll()
+            failed.removeAll()
             model.findBulbs()
         }
     }
@@ -70,9 +94,17 @@ struct BulbFinderView: View {
 
             Spacer()
 
-            Image(systemName: "plus.circle")
-                .foregroundColor(.accentColor)
+            if failed.contains(bulb.address) {
+                Text("Could not add")
+                    .font(.caption)
+                    .foregroundColor(.red)
+            } else {
+                Label(added.contains(bulb.address) ? "Added" : "Add", systemImage: added.contains(bulb.address) ? "checkmark.circle.fill" : "plus.circle")
+                    .frame(minWidth: 44, minHeight: 44)
+            }
         }
+        .frame(minHeight: 48)
+        .contentShape(Rectangle())
     }
 
     private func macText(_ bulb: WiZFound) -> String {

@@ -62,18 +62,18 @@ struct BulbRow: View {
     }
 
     private var colorPreview: some View {
-        HStack(spacing: 4) {
-            ForEach(Array(activeColors.prefix(3))) { color in
-                Circle()
-                    .fill(color.color)
-                    .frame(width: 14, height: 14)
-            }
-            if activeColors.count > 3 {
-                Text("+\(activeColors.count - 3)")
-                    .font(.caption2)
-                    .foregroundColor(.secondary)
+        GeometryReader { geometry in
+            let count = max(activeColors.count, 1)
+            let dot = min(ControlSize.bulbDot, max(4, (geometry.size.width - CGFloat(count - 1) * 4) / CGFloat(count)))
+            HStack(spacing: 4) {
+                ForEach(activeColors) { color in
+                    Circle()
+                        .fill(color.color)
+                        .frame(width: dot, height: dot)
+                }
             }
         }
+        .frame(height: ControlSize.bulbDot)
         .accessibilityHidden(true)
     }
 
@@ -128,22 +128,18 @@ struct BulbOwnColorsView: View {
     private var bulb: BulbDevice? { model.settings.bulbs.first { $0.id == id } }
 
     var body: some View {
-        VStack(spacing: 0) {
-            ScrollView {
+        SceneControlLayout {
                 if let bulb = bulb {
-                    LazyVStack(alignment: .leading, spacing: 14) {
-                        colorSection(bulb)
+                    LazyVStack(alignment: .leading, spacing: 12) {
                         styleSection(bulb)
+                        colorSection(bulb)
                     }
-                    .padding(.horizontal, 16)
-                    .padding(.top, 8)
-                    .padding(.bottom, 28)
                 } else {
                     Text("Bulb removed")
                 }
-            }
+        } panel: { sliderHeight in
             if let bulb = bulb {
-                MyControlPanel(model: model, id: id, bulb: bulb)
+                MyControlPanel(model: model, id: id, bulb: bulb, sliderHeight: sliderHeight)
             }
         }
         .navigationTitle(bulb?.name ?? "My colors")
@@ -175,6 +171,7 @@ struct MyControlPanel: View {
     @ObservedObject var model: AppModel
     let id: UUID
     let bulb: BulbDevice
+    let sliderHeight: CGFloat
 
     var body: some View {
         HStack(spacing: 10) {
@@ -183,13 +180,15 @@ struct MyControlPanel: View {
                 brightness.wrappedValue = newValue
                 model.flushPendingFlows()
             }
+            .frame(height: sliderHeight)
             VerticalValueWheel(title: "Time for each color", range: 2...60, unit: " sec", value: bulb.ownSpeed) { newValue in
                 var speed = model.ownSpeedBinding(for: id)
                 speed.wrappedValue = newValue
                 model.flushPendingFlows()
             }
+            .frame(height: sliderHeight)
         }
-        .padding(.horizontal, 12)
+        .padding(.horizontal, ControlSize.margin)
         .padding(.vertical, 8)
         .background(.bar)
         .fixedSize(horizontal: false, vertical: true)

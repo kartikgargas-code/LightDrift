@@ -545,7 +545,8 @@ final class AppModel: ObservableObject {
     }
 
     /// Tapping a found bulb adds it, or moves the bulb already carrying that MAC or address onto the fresh answer.
-    func useFoundBulb(_ found: WiZFound, kind: BulbKind) {
+    @discardableResult
+    func useFoundBulb(_ found: WiZFound, kind: BulbKind) -> Bool {
         let address = found.address.trimmingCharacters(in: .whitespaces)
         let mac = found.mac?.trimmingCharacters(in: .whitespaces)
         Log.line("Chose \(kind.label) bulb at \(address), MAC \(mac ?? "unknown")")
@@ -556,22 +557,23 @@ final class AppModel: ObservableObject {
             Log.line("\(name): updating to \(address), MAC \(mac)")
             settings.bulbs[index].address = address
             settings.bulbs[index].mac = mac
-            return
+            return true
         }
 
         if let index = settings.bulbs.firstIndex(where: { $0.address.trimmingCharacters(in: .whitespaces) == address }) {
             let name = settings.bulbs[index].name
             Log.line("\(name): updating its MAC at \(address) to \(mac ?? "unknown")")
             if let mac = mac, !mac.isEmpty { settings.bulbs[index].mac = mac }
-            return
+            return true
         }
 
         guard settings.bulbs.count < 6 else {
             Log.line("Not adding the bulb at \(address): the list is full")
-            return
+            return false
         }
         settings.bulbs.append(BulbDevice(name: "\(kind.label) bulb", address: address, kind: kind, mac: mac))
         Log.line("Added \(kind.label) bulb at \(address), MAC \(mac ?? "unknown")")
+        return true
     }
 
     // MARK: - Session plumbing

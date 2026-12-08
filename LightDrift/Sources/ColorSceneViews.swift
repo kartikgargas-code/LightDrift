@@ -5,11 +5,10 @@ struct ColorTile: View {
     let color: Color
 
     var body: some View {
-        RoundedRectangle(cornerRadius: 14, style: .continuous)
+        RoundedRectangle(cornerRadius: ControlSize.squareRadius, style: .continuous)
             .fill(color)
-            .aspectRatio(1, contentMode: .fit)
-            .frame(maxWidth: .infinity)
-            .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .frame(width: ControlSize.square, height: ControlSize.square)
+            .contentShape(RoundedRectangle(cornerRadius: ControlSize.squareRadius, style: .continuous))
             .accessibilityLabel("Color")
     }
 }
@@ -25,11 +24,11 @@ struct ColorGrid: View {
     let onDelete: (UUID) -> Void
 
     private var columns: [GridItem] {
-        [GridItem(.adaptive(minimum: 64, maximum: 88), spacing: 12, alignment: .leading)]
+        [GridItem(.adaptive(minimum: ControlSize.buttonHeight, maximum: ControlSize.buttonHeight), spacing: ControlSize.squareSpacing, alignment: .leading)]
     }
 
     var body: some View {
-        LazyVGrid(columns: columns, alignment: .leading, spacing: 12) {
+        LazyVGrid(columns: columns, alignment: .leading, spacing: ControlSize.squareSpacing) {
             ForEach(colors) { color in
                 colorTile(color)
             }
@@ -49,6 +48,7 @@ struct ColorGrid: View {
             }
         } label: {
             ColorTile(color: color.color)
+                .frame(width: ControlSize.buttonHeight, height: ControlSize.buttonHeight)
         }
         .buttonStyle(.plain)
         .accessibilityHint("Opens the color picker")
@@ -85,15 +85,15 @@ struct ColorGrid: View {
         Button {
             onAdd()
         } label: {
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
+            RoundedRectangle(cornerRadius: ControlSize.squareRadius, style: .continuous)
                 .fill(Color(UIColor.secondarySystemBackground))
-                .aspectRatio(1, contentMode: .fit)
-                .frame(maxWidth: .infinity)
+                .frame(width: ControlSize.square, height: ControlSize.square)
                 .overlay {
                     Image(systemName: "plus")
                         .font(.title2.weight(.semibold))
                         .foregroundColor(.secondary)
                 }
+                .frame(width: ControlSize.buttonHeight, height: ControlSize.buttonHeight)
         }
         .buttonStyle(.plain)
         .accessibilityLabel("Add a color")
@@ -152,17 +152,17 @@ struct FollowsControl: View {
         }
         .padding(2)
         .frame(maxWidth: .infinity)
-        .background(RoundedRectangle(cornerRadius: 11, style: .continuous).fill(Color(UIColor.tertiarySystemGroupedBackground)))
+        .background(RoundedRectangle(cornerRadius: ControlSize.buttonRadius, style: .continuous).fill(Color(UIColor.tertiarySystemGroupedBackground)))
     }
 
     private func segment(_ title: String, selected: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Text(title)
                 .font(.system(size: 14 * textScale, weight: .semibold))
-                .frame(maxWidth: .infinity, minHeight: 36)
+                .frame(maxWidth: .infinity, minHeight: ControlSize.switchHeight)
                 .foregroundColor(selected ? .white : .primary)
                 .background(
-                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    RoundedRectangle(cornerRadius: ControlSize.buttonRadius, style: .continuous)
                         .fill(selected ? accent : Color.clear)
                 )
         }
@@ -183,17 +183,37 @@ struct StyleSelector: View {
                 } label: {
                     Text(option.label)
                         .font(.system(size: 20 * textScale, weight: .semibold))
-                        .frame(maxWidth: .infinity, minHeight: 48)
+                        .frame(maxWidth: .infinity, minHeight: ControlSize.buttonHeight)
                         .foregroundColor(style == option ? Color.white : Color.primary)
                         .background(
-                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            RoundedRectangle(cornerRadius: ControlSize.buttonRadius, style: .continuous)
                                 .fill(style == option ? accent : Color(UIColor.secondarySystemBackground))
                         )
                 }
                 .buttonStyle(.plain)
             }
         }
-        .padding(.vertical, 4)
+    }
+}
+
+struct ModeSelector: View {
+    @Binding var mode: ControlMode
+    @Environment(\.appAccent) private var accent
+
+    var body: some View {
+        HStack(spacing: 8) {
+            ForEach(ControlMode.allCases) { option in
+                Button { mode = option } label: {
+                    Text(option.label)
+                        .font(.headline)
+                        .frame(maxWidth: .infinity, minHeight: ControlSize.buttonHeight)
+                        .foregroundColor(mode == option ? .white : .primary)
+                        .background(RoundedRectangle(cornerRadius: ControlSize.buttonRadius, style: .continuous)
+                            .fill(mode == option ? accent : Color(UIColor.secondarySystemBackground)))
+                }
+                .buttonStyle(.plain)
+            }
+        }
     }
 }
 
@@ -220,27 +240,30 @@ struct AccentSquares: View {
     @Environment(\.textScale) private var textScale
 
     var body: some View {
-        HStack(spacing: 6) {
-            ForEach(AccentOption.all) { option in
-                Button {
-                    color = option.color.color
-                } label: {
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .fill(option.color.color)
-                        .aspectRatio(1, contentMode: .fit)
-                        .frame(maxWidth: .infinity)
-                        .overlay {
-                            if isChosen(option) {
-                                Image(systemName: "checkmark")
-                                    .font(.system(size: 14 * textScale, weight: .bold))
-                                    .foregroundColor(.white)
+        GeometryReader { geometry in
+            let square = min(ControlSize.square, (geometry.size.width - 7 * ControlSize.squareSpacing) / 8)
+            HStack(spacing: ControlSize.squareSpacing) {
+                ForEach(AccentOption.all) { option in
+                    Button {
+                        color = option.color.color
+                    } label: {
+                        RoundedRectangle(cornerRadius: ControlSize.squareRadius, style: .continuous)
+                            .fill(option.color.color)
+                            .frame(width: square, height: square)
+                            .overlay {
+                                if isChosen(option) {
+                                    Image(systemName: "checkmark")
+                                        .font(.system(size: 14 * textScale, weight: .bold))
+                                        .foregroundColor(.white)
+                                }
                             }
-                        }
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(option.name)
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel(option.name)
             }
         }
+        .frame(height: ControlSize.square)
     }
 
     private func isChosen(_ option: AccentOption) -> Bool {

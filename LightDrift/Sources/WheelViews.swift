@@ -170,8 +170,6 @@ struct VerticalValueWheel: View {
     @State private var lastHaptic = Date.distantPast
     @State private var haptics = UISelectionFeedbackGenerator()
 
-    private let stepHeight: CGFloat = 12
-
     init(title: String, range: ClosedRange<Int>, unit: String, value: Double, onChange: @escaping (Double) -> Void) {
         self.title = title
         self.range = range
@@ -182,26 +180,30 @@ struct VerticalValueWheel: View {
     }
 
     var body: some View {
-        VStack(spacing: 4) {
-            Text(title)
-                .font(.system(size: 14 * textScale, weight: .medium))
-                .foregroundColor(.secondary)
-                .lineLimit(2)
-                .multilineTextAlignment(.center)
-                .frame(height: 36)
-            ruler
-                .frame(height: 84)
-            Text("\(shown)\(unit)")
-                .font(.system(size: 21 * textScale, weight: .bold))
-                .monospacedDigit()
-                .lineLimit(1)
-                .minimumScaleFactor(0.7)
+        GeometryReader { geometry in
+            VStack(spacing: 8) {
+                Text(title)
+                    .font(.system(size: 14 * textScale, weight: .medium))
+                    .foregroundColor(.secondary)
+                    .lineLimit(2)
+                    .multilineTextAlignment(.center)
+                    .frame(height: 36)
+                track
+                    .frame(maxHeight: .infinity)
+                Text("\(shown)\(unit)")
+                    .font(.system(size: 21 * textScale, weight: .bold))
+                    .monospacedDigit()
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+                    .frame(height: 28)
+            }
+            .padding(12)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(RoundedRectangle(cornerRadius: ControlSize.cardRadius, style: .continuous)
+                .fill(Color(UIColor.secondarySystemGroupedBackground)))
+            .contentShape(Rectangle())
+            .gesture(drag(height: max(80, geometry.size.height - 104)))
         }
-        .frame(maxWidth: .infinity)
-        .frame(height: 170)
-        .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(Color(UIColor.secondarySystemGroupedBackground)))
-        .contentShape(Rectangle())
-        .gesture(drag)
         .onChange(of: value) { _, newValue in
             guard dragStart == nil else { return }
             shown = Int(min(max(newValue.rounded(), Double(range.lowerBound)), Double(range.upperBound)))
@@ -223,34 +225,25 @@ struct VerticalValueWheel: View {
         }
     }
 
-    private var ruler: some View {
-        let current = shown
-        let lower = range.lowerBound
-        let upper = range.upperBound
-        let step = stepHeight
-        let tint = accent
-        return Canvas { context, size in
-            let middle = size.height / 2
-            let reach = Int((middle / step).rounded(.up)) + 1
-            let first = max(lower, current - reach)
-            let last = min(upper, current + reach)
-            guard first <= last else { return }
-            for tickValue in first...last {
-                let y = middle - CGFloat(tickValue - current) * step
-                guard y > -2, y < size.height + 2 else { continue }
-                let major = tickValue % 5 == 0
-                let width: CGFloat = major ? 35 : 22
-                let rect = CGRect(x: (size.width - width) / 2, y: y - 1, width: width, height: major ? 2 : 1)
-                let shade = major ? Color.primary.opacity(0.5) : Color.secondary.opacity(0.3)
-                context.fill(Path(roundedRect: rect, cornerRadius: 1), with: .color(shade))
+    private var track: some View {
+        GeometryReader { geometry in
+            let fraction = CGFloat(shown - range.lowerBound) / CGFloat(max(1, range.upperBound - range.lowerBound))
+            ZStack(alignment: .bottom) {
+                Capsule().fill(Color(UIColor.tertiarySystemGroupedBackground))
+                Capsule().fill(accent).frame(height: max(8, geometry.size.height * fraction))
+                Circle()
+                    .fill(.white)
+                    .overlay(Circle().stroke(accent, lineWidth: 3))
+                    .frame(width: 26, height: 26)
+                    .offset(y: -(geometry.size.height - 26) * fraction)
             }
-            let marker = CGRect(x: (size.width - 48) / 2, y: middle - 1.5, width: 48, height: 3)
-            context.fill(Path(roundedRect: marker, cornerRadius: 1.5), with: .color(tint))
+            .frame(width: 18)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .allowsHitTesting(false)
     }
 
-    private var drag: some Gesture {
+    private func drag(height: CGFloat) -> some Gesture {
         DragGesture(minimumDistance: 2)
             .onChanged { gesture in
                 if dragStart == nil {
@@ -258,7 +251,8 @@ struct VerticalValueWheel: View {
                     dragStartValue = shown
                 }
                 guard let start = dragStart else { return }
-                let steps = Int((-gesture.translation.height / stepHeight).rounded())
+                let travel = CGFloat(range.upperBound - range.lowerBound)
+                let steps = Int((-gesture.translation.height / height * travel).rounded())
                 let next = min(max(start + steps, range.lowerBound), range.upperBound)
                 guard next != shown else { return }
                 shown = next
