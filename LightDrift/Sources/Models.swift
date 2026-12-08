@@ -302,7 +302,7 @@ struct AppSettings: Codable {
         colors = try container.decodeIfPresent([BulbColor].self, forKey: .colors) ?? fallback.colors
         scenes = try container.decodeIfPresent([LightScene].self, forKey: .scenes) ?? []
         autoStartSceneID = try container.decodeIfPresent(UUID.self, forKey: .autoStartSceneID)
-        keepRunningInBackground = try container.decodeIfPresent(Bool.self, forKey: .keepRunningInBackground) ?? true
+        keepRunningInBackground = try container.decodeIfPresent(Bool.self, forKey: .keepRunningInBackground) ?? false
         runIntent = try container.decodeIfPresent(RunIntent.self, forKey: .runIntent) ?? .stoppedByMe
         lastSceneID = try container.decodeIfPresent(UUID.self, forKey: .lastSceneID)
         lastSceneName = try container.decodeIfPresent(String.self, forKey: .lastSceneName) ?? "My colors"
@@ -324,7 +324,7 @@ struct AppSettings: Codable {
         ],
         scenes: [],
         autoStartSceneID: nil,
-        keepRunningInBackground: true,
+        keepRunningInBackground: false,
         runIntent: .stoppedByMe,
         lastSceneID: nil,
         lastSceneName: "My colors",

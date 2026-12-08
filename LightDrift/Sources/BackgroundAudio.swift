@@ -1,11 +1,18 @@
 import AVFoundation
 import Foundation
 
+/// Holds one silent loop so a WiZ bulb can be driven while the app is in the background.
+/// The audio session is configured exactly once — playback, mixed with other apps, nothing else —
+/// and is never re-configured while the app runs, so another app that keeps its own silent loop
+/// (an alarm app, for example) is never interrupted. Nothing here ever claims the lock-screen
+/// player: no now-playing info and no remote command handlers exist anywhere in this app.
 final class BackgroundAudio {
     static let shared = BackgroundAudio()
 
     private var player: AVAudioPlayer?
     private var interruptionObserver: NSObjectProtocol?
+    private var configured = false
+    private(set) var isRunning = false
     var onInterruption: ((Bool) -> Void)?
 
     private init() {
@@ -20,10 +27,17 @@ final class BackgroundAudio {
         }
     }
 
+    /// Starts (or keeps) the silent loop. The category is set once and then left alone.
     @discardableResult func start() -> Bool {
+        if isRunning, player?.isPlaying == true {
+            return true
+        }
         do {
             let session = AVAudioSession.sharedInstance()
-            try session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
+            if !configured {
+                try session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
+                configured = true
+            }
             try session.setActive(true)
 
             if player == nil {
@@ -35,17 +49,21 @@ final class BackgroundAudio {
                 player = created
             }
             player?.play()
-            return player?.isPlaying == true
+            isRunning = player?.isPlaying == true
+            return isRunning
         } catch {
             Log.line("error starting background audio: \(error.localizedDescription)")
+            isRunning = false
             return false
         }
     }
 
+    /// Pauses the loop and steps out of the audio session without telling other apps to change anything.
     func stop() {
-        player?.stop()
-        player = nil
-        try? AVAudioSession.sharedInstance().setActive(false, options: [.notifyOthersOnDeactivation])
+        guard isRunning else { return }
+        player?.pause()
+        isRunning = false
+        try? AVAudioSession.sharedInstance().setActive(false)
     }
 
     private func silentFileURL() throws -> URL {

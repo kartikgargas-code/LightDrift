@@ -35,6 +35,11 @@ final class AppModel: ObservableObject {
     private var saveWorkItem: DispatchWorkItem?
     private var audioRunning = false
     private var audioInterrupted = false
+    private var audioReason = "app started"
+    private var audioIdleSince = Date.distantPast
+    private var lastAudioChangeAt = Date.distantPast
+    private let audioIdleGrace: TimeInterval = 60
+    private let audioMinimumGap: TimeInterval = 60
     private var keeperTimer: Timer?
     private var wizScanInProgress = false
     private var lastWizScanAt = Date.distantPast
@@ -662,6 +667,7 @@ final class AppModel: ObservableObject {
     private func startKeeper() {
         let timer = Timer(timeInterval: 1.0, repeats: true) { [weak self] _ in
             self?.checkLostWiZBulbs()
+            self?.pumpAudio()
         }
         RunLoop.main.add(timer, forMode: .common)
         keeperTimer = timer
@@ -790,36 +796,81 @@ final class AppModel: ObservableObject {
         updateAudio()
     }
 
+    // MARK: - Silent audio
+    //
+    // The audio session exists only so a WiZ bulb can be driven while the app is in the background.
+    // It is configured once (playback, mixed with other apps) and never re-configured, so another app
+    // that keeps its own silent loop — an alarm app, for example — is never interrupted.
+    // A Yeelight bulb never needs it: its flow runs on the bulb itself.
+
     private func audioInterruption(began: Bool) {
-        audioInterrupted = began
         if began {
+            audioInterrupted = true
             audioRunning = false
-            Log.line("Silent audio stopped: interrupted")
-        } else {
-            updateAudio(reason: "interruption ended")
+            Log.line("Silent audio paused: another app is using audio")
+            return
         }
+        audioInterrupted = false
+        Log.line("Audio interruption ended")
+        guard audioIsNeeded() else { return }
+        lastAudioChangeAt = Date()
+        audioRunning = BackgroundAudio.shared.start()
+        Log.line(audioRunning
+            ? "Silent audio started: resumed once after the interruption"
+            : "Silent audio could not resume after the interruption")
     }
 
     private func updateAudio(reason: String = "settings changed") {
-        guard !audioInterrupted else { return }
+        audioReason = reason
+        if audioIsNeeded() {
+            audioIdleSince = .distantPast
+        } else if audioIdleSince == .distantPast {
+            audioIdleSince = Date()
+        }
+        pumpAudio()
+    }
+
+    /// A WiZ bulb needs the app only while it is running a scene or a color list, or while a resume
+    /// is pending. Nothing about a Yeelight bulb needs it. The switch must be on, and it is off on a
+    /// fresh install, so a session is never even activated until he asks for it.
+    private func audioIsNeeded() -> Bool {
+        guard settings.keepRunningInBackground else { return false }
+        let hasWiZ = settings.bulbs.contains { $0.kind == .wiz }
         let wizNeedsApp = settings.bulbs.contains { bulb in
             guard bulb.kind == .wiz, !bulb.isHeldOff else { return false }
-            if !bulb.followsMain { return !bulb.ownColors.isEmpty }
+            if !bulb.followsMain { return bulb.ownColors.count > 1 }
             return settings.mode == .oneColor || isRunning || manuallyRunningBulbs.contains(bulb.id)
         }
-        let resumeNeedsApp = settings.resumeLastScene && settings.runIntent == .runningScene
-        let shouldPlay = wizNeedsApp || resumeNeedsApp || (settings.keepRunningInBackground && isRunning)
-        if shouldPlay {
-            if !audioRunning {
-                audioRunning = BackgroundAudio.shared.start()
-                if audioRunning { Log.line("Silent audio started: \(wizNeedsApp ? "WiZ needs app" : resumeNeedsApp ? "resume last scene" : reason)") }
+        let resumePending = hasWiZ && settings.resumeLastScene && settings.runIntent == .runningScene
+        return wizNeedsApp || resumePending
+    }
+
+    /// Runs about once a second. Starts the loop only when a WiZ bulb needs the app, keeps it running
+    /// until nothing has needed it for 60 seconds, and makes at most one start or stop a minute.
+    private func pumpAudio() {
+        guard !audioInterrupted else { return }
+        let now = Date()
+        if audioIsNeeded() {
+            guard !audioRunning else { return }
+            guard now.timeIntervalSince(lastAudioChangeAt) >= audioMinimumGap else { return }
+            lastAudioChangeAt = now
+            if BackgroundAudio.shared.start() {
+                audioRunning = true
+                Log.line("Silent audio started: \(audioReason)")
+            } else {
+                audioRunning = false
+                Log.line("Silent audio could not start, trying again in a minute")
             }
-        } else if audioRunning {
-            BackgroundAudio.shared.stop()
-            audioRunning = false
-            let why = isRunning && !settings.keepRunningInBackground ? "background playback disabled" : "nothing is running"
-            Log.line("Silent audio stopped: \(why)")
+            return
         }
+        guard audioRunning else { return }
+        guard audioIdleSince != .distantPast else { return }
+        guard now.timeIntervalSince(audioIdleSince) >= audioIdleGrace else { return }
+        guard now.timeIntervalSince(lastAudioChangeAt) >= audioMinimumGap else { return }
+        lastAudioChangeAt = now
+        BackgroundAudio.shared.stop()
+        audioRunning = false
+        Log.line("Silent audio stopped: nothing has needed it for \(Int(audioIdleGrace)) seconds")
     }
 
     private func scheduleSave() {
