@@ -3,7 +3,7 @@ import UIKit
 
 struct ContentView: View {
     @StateObject private var model = AppModel()
-    @State private var tab: AppTab = .main
+    @State private var tab: AppTab = .bulbs
 
     // Kept as plain state so this screen does not rebuild on every live bulb update.
     @State private var accent: Color = .accentColor
@@ -12,23 +12,17 @@ struct ContentView: View {
     // Measured once per layout so the app can log what the screen really has room for.
     @State private var screenHeight: CGFloat = 0
     @State private var contentHeight: CGFloat = 0
-    @State private var panelHeight: CGFloat = 0
     @State private var tabBarHeight: CGFloat = 0
     @State private var safeBottom: CGFloat = 0
     @State private var loggedLayout = ""
 
     var body: some View {
-        // Content takes the remaining room, the control panel keeps its own height, then the tab bar.
-        VStack(spacing: 0) {
-            contentArea
-
-            if tab == .main {
-                MainControlPanel(model: model)
-                    .background(HeightProbe { panelHeight = $0 })
+        NavigationStack {
+            VStack(spacing: 0) {
+                contentArea
+                TabBar(selection: $tab)
+                    .background(HeightProbe { tabBarHeight = $0 })
             }
-
-            TabBar(selection: $tab)
-                .background(HeightProbe { tabBarHeight = $0 })
         }
         .environment(\.appAccent, accent)
         .environment(\.textScale, textSize.scale)
@@ -53,9 +47,7 @@ struct ContentView: View {
         Group {
             switch tab {
             case .bulbs:
-                BulbsTab(model: model, showMain: { tab = .main })
-            case .main:
-                MainTab(model: model)
+                BulbsTab(model: model)
             case .settings:
                 SettingsTab(model: model)
             }
@@ -65,7 +57,7 @@ struct ContentView: View {
     }
 
     private var layoutKey: String {
-        "\(Int(screenHeight))|\(Int(contentHeight))|\(Int(panelHeight))|\(Int(tabBarHeight))|\(Int(safeBottom))"
+        "\(Int(screenHeight))|\(Int(contentHeight))|\(Int(tabBarHeight))|\(Int(safeBottom))"
     }
 
     private func readWindowMetrics() {
@@ -83,7 +75,7 @@ struct ContentView: View {
     private func logLayout() {
         if screenHeight <= 0 { readWindowMetrics() }
         guard screenHeight > 0, tabBarHeight > 0 else { return }
-        let line = "layout: screen H=\(Int(screenHeight)), content H=\(Int(contentHeight)), panel H=\(Int(panelHeight)), tab bar H=\(Int(tabBarHeight)), safe bottom=\(Int(safeBottom))"
+        let line = "layout: screen H=\(Int(screenHeight)), content H=\(Int(contentHeight)), tab bar H=\(Int(tabBarHeight)), safe bottom=\(Int(safeBottom))"
         guard line != loggedLayout else { return }
         loggedLayout = line
         Log.line(line)
@@ -106,7 +98,6 @@ struct HeightProbe: View {
 
 enum AppTab: String, CaseIterable, Identifiable {
     case bulbs
-    case main
     case settings
 
     var id: String { rawValue }
@@ -115,8 +106,6 @@ enum AppTab: String, CaseIterable, Identifiable {
         switch self {
         case .bulbs:
             return "Bulbs"
-        case .main:
-            return "Main"
         case .settings:
             return "Settings"
         }
@@ -126,8 +115,6 @@ enum AppTab: String, CaseIterable, Identifiable {
         switch self {
         case .bulbs:
             return "lightbulb.fill"
-        case .main:
-            return "slider.horizontal.3"
         case .settings:
             return "gearshape.fill"
         }
@@ -240,27 +227,41 @@ struct ListBottomSpacer: View {
 
 struct BulbsTab: View {
     @ObservedObject var model: AppModel
-    let showMain: () -> Void
 
     var body: some View {
-        NavigationStack {
-            VStack(spacing: 0) {
+        VStack(spacing: 0) {
+            GeometryReader { geometry in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 12) {
                         subtitle
-                        bulbSection
+                        bulbSection(cardHeight: heightForCards(in: geometry.size.height))
                     }
                     .padding(.horizontal, 16)
                     .padding(.top, 8)
                     .padding(.bottom, 16)
                 }
-                quickActions
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 8)
-                    .background(.bar)
             }
-            .navigationTitle("Bulbs")
+            quickActions
+                .padding(.horizontal, 16)
+                .padding(.vertical, 8)
+                .background(.bar)
         }
+        .navigationTitle("Bulbs")
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                NavigationLink {
+                    MainControlsView(model: model)
+                } label: {
+                    Text("Main")
+                }
+            }
+        }
+    }
+
+    private func heightForCards(in availableHeight: CGFloat) -> CGFloat {
+        let count = max(model.settings.bulbs.count, 1)
+        let room = availableHeight - 46 - CGFloat(count) * 12
+        return max(188, room / CGFloat(count))
     }
 
     private var subtitle: some View {
@@ -282,13 +283,14 @@ struct BulbsTab: View {
                         .frame(maxWidth: .infinity)
                     Button("Turn all off", role: .destructive) { model.turnOff(source: "All off") }
                         .buttonStyle(.bordered)
+                        .tint(.offPower)
                         .frame(maxWidth: .infinity)
                 }
             }
         }
     }
 
-    private var bulbSection: some View {
+    private func bulbSection(cardHeight: CGFloat) -> some View {
         Group {
             if model.settings.bulbs.isEmpty {
                 ControlCard {
@@ -298,7 +300,7 @@ struct BulbsTab: View {
             }
 
             ForEach(Array(model.settings.bulbs.enumerated()), id: \.element.id) { index, bulb in
-                BulbRow(model: model, live: model.live, bulb: bulb, showMain: showMain)
+                BulbRow(model: model, live: model.live, bulb: bulb, cardHeight: cardHeight)
                     .contextMenu {
                         Button(role: .destructive) {
                             model.deleteBulbs(at: IndexSet(integer: index))
@@ -311,15 +313,15 @@ struct BulbsTab: View {
     }
 }
 
-// MARK: - Main tab
+// MARK: - Main controls
 
-struct MainTab: View {
+struct MainControlsView: View {
     @ObservedObject var model: AppModel
     @State private var showSceneNamePrompt = false
     @State private var newSceneName = ""
 
     var body: some View {
-        NavigationStack {
+        VStack(spacing: 0) {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 14) {
                     modeSection
@@ -336,22 +338,26 @@ struct MainTab: View {
                 .padding(.top, 8)
                 .padding(.bottom, 28)
             }
-            .navigationTitle("Main")
-            .alert("Name this scene", isPresented: $showSceneNamePrompt) {
-                TextField("Scene name", text: $newSceneName)
-                Button("Save") {
-                    model.saveScene(named: newSceneName)
-                    newSceneName = ""
-                }
-                Button("Cancel", role: .cancel) {
-                    newSceneName = ""
-                }
+            MainControlPanel(model: model) {
+                newSceneName = ""
+                showSceneNamePrompt = true
+            }
+        }
+        .navigationTitle("Main")
+        .alert("Name this scene", isPresented: $showSceneNamePrompt) {
+            TextField("Scene name", text: $newSceneName)
+            Button("Save") {
+                model.saveScene(named: newSceneName)
+                newSceneName = ""
+            }
+            Button("Cancel", role: .cancel) {
+                newSceneName = ""
             }
         }
     }
 
     private var modeSection: some View {
-        SectionCard(title: "Mode") {
+        SettingsGroup(title: "Mode") {
             Picker("Mode", selection: Binding(
                 get: { model.settings.mode },
                 set: { model.setMode($0) }
@@ -364,14 +370,14 @@ struct MainTab: View {
     }
 
     private var oneColorSection: some View {
-        SectionCard(title: "One color") {
+        SettingsGroup(title: "One color") {
             ColorPicker("Color", selection: model.mainColorBinding, supportsOpacity: false)
                 .font(.title3)
         }
     }
 
     private var styleSection: some View {
-        SectionCard(title: "Style") {
+        SettingsGroup(title: "Style") {
             StyleSelector(style: Binding(
                 get: { model.settings.style },
                 set: { model.settings.style = $0 }
@@ -380,7 +386,7 @@ struct MainTab: View {
     }
 
     private var colorSection: some View {
-        SectionCard(title: "Colors · \(model.settings.colors.count) of 12") {
+        SettingsGroup(title: "Colors · \(model.settings.colors.count) of 12") {
             ColorGrid(
                 colors: model.settings.colors,
                 maxCount: 12,
@@ -395,7 +401,7 @@ struct MainTab: View {
     }
 
     private var sceneSection: some View {
-        SectionCard(title: "Scenes · \(model.settings.scenes.count) of 10") {
+        SettingsGroup(title: "Scenes · \(model.settings.scenes.count) of 10") {
             if model.settings.scenes.isEmpty {
                 Text("No saved scenes yet.")
                     .foregroundColor(.secondary)
@@ -417,52 +423,46 @@ struct MainTab: View {
                 }
             }
 
-            Button {
-                newSceneName = ""
-                showSceneNamePrompt = true
-            } label: {
-                Label("Save this look as a scene", systemImage: "square.and.arrow.down")
-            }
-            .disabled(model.settings.scenes.count >= 10)
         }
     }
 }
 
-/// The fixed strip that sits between the scrolling content and the tab bar, at its own natural height.
+/// Fixed controls below Main's scrolling colors and scenes.
 struct MainControlPanel: View {
     @ObservedObject var model: AppModel
+    let onSaveScene: () -> Void
 
     var body: some View {
-        VStack(spacing: 4) {
+        VStack(spacing: 8) {
             powerRow
-
-            ValueWheel(
-                title: "Brightness",
-                range: 1...100,
-                unit: "%",
-                value: model.settings.brightness,
-                onChange: {
-                    model.settings.brightness = $0
-                    model.flushPendingFlows()
+            valueControls
+            if model.settings.mode == .scene {
+                Button(action: onSaveScene) {
+                    Label("Save Scene", systemImage: "square.and.arrow.down")
+                        .frame(maxWidth: .infinity, minHeight: 44)
                 }
-            )
-
-            ValueWheel(
-                title: "Time for each color",
-                range: 2...60,
-                unit: " sec",
-                value: model.settings.speed,
-                onChange: {
-                    model.settings.speed = $0
-                    model.flushPendingFlows()
-                }
-            )
+                .buttonStyle(.bordered)
+                .disabled(model.settings.scenes.count >= 10)
+            }
         }
         .padding(.horizontal, 12)
         .padding(.top, 6)
         .padding(.bottom, 6)
         .background(.bar)
         .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private var valueControls: some View {
+        HStack(spacing: 10) {
+            VerticalValueWheel(title: "Brightness", range: 1...100, unit: "%", value: model.settings.brightness) {
+                model.settings.brightness = $0
+                model.flushPendingFlows()
+            }
+            VerticalValueWheel(title: "Time for each color", range: 2...60, unit: " sec", value: model.settings.speed) {
+                model.settings.speed = $0
+                model.flushPendingFlows()
+            }
+        }
     }
 
     private var powerRow: some View {
@@ -485,6 +485,7 @@ struct MainControlPanel: View {
                     .frame(maxWidth: .infinity, minHeight: 48)
             }
             .buttonStyle(.bordered)
+            .tint(.offPower)
             .disabled(!model.canStopScene)
         }
         .frame(height: 48)
@@ -497,24 +498,22 @@ struct SettingsTab: View {
     @ObservedObject var model: AppModel
 
     var body: some View {
-        NavigationStack {
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 14) {
-                    bulbsSection
-                    lookSection
-                    backgroundSection
-                    logSection
-                    Text(BuildInfo.label)
-                        .font(.caption)
-                        .foregroundColor(.secondary)
-                        .frame(maxWidth: .infinity)
-                }
-                .padding(.horizontal, 16)
-                .padding(.top, 8)
-                .padding(.bottom, 28)
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 14) {
+                bulbsSection
+                lookSection
+                backgroundSection
+                logSection
+                Text(BuildInfo.label)
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+                    .frame(maxWidth: .infinity)
             }
-            .navigationTitle("Settings")
+            .padding(.horizontal, 16)
+            .padding(.top, 8)
+            .padding(.bottom, 28)
         }
+        .navigationTitle("Settings")
     }
 
     private var bulbsSection: some View {

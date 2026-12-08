@@ -1,69 +1,64 @@
 import SwiftUI
 
+extension Color {
+    static let offPower = Color(red: 174.0 / 255.0, green: 45.0 / 255.0, blue: 45.0 / 255.0)
+}
+
 struct BulbRow: View {
     @ObservedObject var model: AppModel
     @ObservedObject var live: BulbLiveStatus
     let bulb: BulbDevice
-    let showMain: () -> Void
-    @State private var openMine = false
+    let cardHeight: CGFloat
 
     var body: some View {
         ControlCard {
-            VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: 0) {
                 heading
-                Divider()
+                Spacer(minLength: 8)
+                followsSwitch
+                Spacer(minLength: 8)
                 colorRow
             }
+            .frame(height: max(0, cardHeight - 32))
         }
-        .background(
-            NavigationLink(isActive: $openMine) {
-                BulbOwnColorsView(model: model, id: bulb.id)
-            } label: {
-                EmptyView()
-            }
-            .hidden()
-        )
     }
 
     private var heading: some View {
         HStack(spacing: 12) {
-            VStack(alignment: .leading, spacing: 5) {
-                Text(bulb.name)
-                    .font(.headline)
-                HStack(spacing: 6) {
-                    Circle()
-                        .fill(statusColor)
-                        .frame(width: 8, height: 8)
-                    Text(statusLabel)
-                        .font(.subheadline)
-                        .foregroundColor(.secondary)
-                }
-            }
+            Text(bulb.name)
+                .font(.headline)
             Spacer()
             BulbPowerButton(model: model, live: live, bulb: bulb)
         }
     }
 
+    private var followsSwitch: some View {
+        FollowsControl(followsMain: Binding(
+            get: { bulb.followsMain },
+            set: { model.setFollowsMain(bulb.id, $0) }
+        ))
+    }
+
     private var colorRow: some View {
-        HStack(spacing: 10) {
-            FollowsControl(followsMain: Binding(
-                get: { bulb.followsMain },
-                set: { model.setFollowsMain(bulb.id, $0) }
-            ))
-            colorPreview
-            Spacer(minLength: 0)
-            Button {
-                if bulb.followsMain { showMain() } else { openMine = true }
-            } label: {
+        NavigationLink {
+            if bulb.followsMain {
+                MainControlsView(model: model)
+            } else {
+                BulbOwnColorsView(model: model, id: bulb.id)
+            }
+        } label: {
+            HStack(spacing: 10) {
+                colorPreview
+                Spacer(minLength: 0)
                 Image(systemName: "chevron.right")
                     .font(.body.weight(.semibold))
                     .foregroundColor(.secondary)
                     .frame(width: 36, height: 44)
-                    .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel(bulb.followsMain ? "Open Main" : "Edit My colors")
+            .contentShape(Rectangle())
         }
+        .buttonStyle(.plain)
+        .accessibilityLabel(bulb.followsMain ? "Open Main" : "Edit My colors")
     }
 
     private var colorPreview: some View {
@@ -87,15 +82,6 @@ struct BulbRow: View {
         return model.settings.mode == .oneColor ? [model.settings.mainColor] : model.settings.colors
     }
 
-    private var statusLabel: String {
-        guard let on = model.session(for: bulb.id)?.displayedPower else { return "Not answering" }
-        return on ? "On" : "Off"
-    }
-
-    private var statusColor: Color {
-        guard let on = model.session(for: bulb.id)?.displayedPower else { return .gray }
-        return on ? .green : .orange
-    }
 }
 
 /// The bulb's power button keeps the existing on/off behavior inside the compact card.
@@ -124,7 +110,7 @@ struct BulbPowerButton: View {
 
     private var powerColor: Color {
         guard let on = model.session(for: bulb.id)?.displayedPower else { return .gray }
-        return on ? .green : .orange
+        return on ? .green : .offPower
     }
 
     private var powerAccessibility: String {
@@ -142,25 +128,29 @@ struct BulbOwnColorsView: View {
     private var bulb: BulbDevice? { model.settings.bulbs.first { $0.id == id } }
 
     var body: some View {
-        List {
-            if let bulb = bulb {
-                colorSection(bulb)
-                styleSection(bulb)
-                speedSection(bulb)
-                brightnessSection(bulb)
-                Section {
-                    ListBottomSpacer()
+        VStack(spacing: 0) {
+            ScrollView {
+                if let bulb = bulb {
+                    LazyVStack(alignment: .leading, spacing: 14) {
+                        colorSection(bulb)
+                        styleSection(bulb)
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.top, 8)
+                    .padding(.bottom, 28)
+                } else {
+                    Text("Bulb removed")
                 }
-            } else {
-                Text("Bulb removed")
+            }
+            if let bulb = bulb {
+                MyControlPanel(model: model, id: id, bulb: bulb)
             }
         }
-        .listStyle(.insetGrouped)
         .navigationTitle(bulb?.name ?? "My colors")
     }
 
     private func colorSection(_ bulb: BulbDevice) -> some View {
-        Section {
+        SettingsGroup(title: "Colors · \(bulb.ownColors.count) of 12") {
             ColorGrid(
                 colors: bulb.ownColors,
                 maxCount: 12,
@@ -171,49 +161,38 @@ struct BulbOwnColorsView: View {
                 onMoveRight: { model.moveOwnColor(for: id, colorID: $0, by: 1) },
                 onDelete: { model.deleteOwnColor(for: id, colorID: $0) }
             )
-            .listRowInsets(EdgeInsets(top: 12, leading: 16, bottom: 12, trailing: 16))
-            .listRowSeparator(.hidden)
-        } header: {
-            Text("Colors (\(bulb.ownColors.count) of 12)")
         }
     }
 
     private func styleSection(_ bulb: BulbDevice) -> some View {
-        Section("Style") {
+        SettingsGroup(title: "Style") {
             StyleSelector(style: model.ownStyleBinding(for: id))
         }
     }
+}
 
-    private func speedSection(_ bulb: BulbDevice) -> some View {
-        Section("Time for each color") {
-            ValueWheel(
-                title: "Seconds",
-                range: 2...60,
-                unit: " sec",
-                value: bulb.ownSpeed,
-                onChange: { newValue in
-                    var speed = model.ownSpeedBinding(for: id)
-                    speed.wrappedValue = newValue
-                    model.flushPendingFlows()
-                }
-            )
-        }
-    }
+struct MyControlPanel: View {
+    @ObservedObject var model: AppModel
+    let id: UUID
+    let bulb: BulbDevice
 
-    private func brightnessSection(_ bulb: BulbDevice) -> some View {
-        Section("Brightness") {
-            ValueWheel(
-                title: "Percent",
-                range: 1...100,
-                unit: "%",
-                value: bulb.ownBrightness,
-                onChange: { newValue in
-                    var brightness = model.ownBrightnessBinding(for: id)
-                    brightness.wrappedValue = newValue
-                    model.flushPendingFlows()
-                }
-            )
+    var body: some View {
+        HStack(spacing: 10) {
+            VerticalValueWheel(title: "Brightness", range: 1...100, unit: "%", value: bulb.ownBrightness) { newValue in
+                var brightness = model.ownBrightnessBinding(for: id)
+                brightness.wrappedValue = newValue
+                model.flushPendingFlows()
+            }
+            VerticalValueWheel(title: "Time for each color", range: 2...60, unit: " sec", value: bulb.ownSpeed) { newValue in
+                var speed = model.ownSpeedBinding(for: id)
+                speed.wrappedValue = newValue
+                model.flushPendingFlows()
+            }
         }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(.bar)
+        .fixedSize(horizontal: false, vertical: true)
     }
 }
 

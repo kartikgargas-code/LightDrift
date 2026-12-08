@@ -153,3 +153,130 @@ struct ValueWheel: View {
         haptics.prepare()
     }
 }
+
+/// A vertical ruler that writes one final value when the finger lifts.
+struct VerticalValueWheel: View {
+    let title: String
+    let range: ClosedRange<Int>
+    let unit: String
+    let value: Double
+    let onChange: (Double) -> Void
+
+    @Environment(\.appAccent) private var accent
+    @Environment(\.textScale) private var textScale
+    @State private var shown: Int
+    @State private var dragStart: Int?
+    @State private var dragStartValue = 0
+    @State private var lastHaptic = Date.distantPast
+    @State private var haptics = UISelectionFeedbackGenerator()
+
+    private let stepHeight: CGFloat = 12
+
+    init(title: String, range: ClosedRange<Int>, unit: String, value: Double, onChange: @escaping (Double) -> Void) {
+        self.title = title
+        self.range = range
+        self.unit = unit
+        self.value = value
+        self.onChange = onChange
+        self._shown = State(initialValue: Int(min(max(value.rounded(), Double(range.lowerBound)), Double(range.upperBound))))
+    }
+
+    var body: some View {
+        VStack(spacing: 4) {
+            Text(title)
+                .font(.system(size: 14 * textScale, weight: .medium))
+                .foregroundColor(.secondary)
+                .lineLimit(2)
+                .multilineTextAlignment(.center)
+                .frame(height: 36)
+            ruler
+                .frame(height: 84)
+            Text("\(shown)\(unit)")
+                .font(.system(size: 21 * textScale, weight: .bold))
+                .monospacedDigit()
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
+        }
+        .frame(maxWidth: .infinity)
+        .frame(height: 170)
+        .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(Color(UIColor.secondarySystemGroupedBackground)))
+        .contentShape(Rectangle())
+        .gesture(drag)
+        .onChange(of: value) { _, newValue in
+            guard dragStart == nil else { return }
+            shown = Int(min(max(newValue.rounded(), Double(range.lowerBound)), Double(range.upperBound)))
+        }
+        .onAppear { haptics.prepare() }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(title)
+        .accessibilityValue("\(shown)\(unit)")
+        .accessibilityAdjustableAction { direction in
+            let next: Int
+            switch direction {
+            case .increment: next = min(range.upperBound, shown + 1)
+            case .decrement: next = max(range.lowerBound, shown - 1)
+            @unknown default: return
+            }
+            guard next != shown else { return }
+            shown = next
+            onChange(Double(next))
+        }
+    }
+
+    private var ruler: some View {
+        let current = shown
+        let lower = range.lowerBound
+        let upper = range.upperBound
+        let step = stepHeight
+        let tint = accent
+        return Canvas { context, size in
+            let middle = size.height / 2
+            let reach = Int((middle / step).rounded(.up)) + 1
+            let first = max(lower, current - reach)
+            let last = min(upper, current + reach)
+            guard first <= last else { return }
+            for tickValue in first...last {
+                let y = middle - CGFloat(tickValue - current) * step
+                guard y > -2, y < size.height + 2 else { continue }
+                let major = tickValue % 5 == 0
+                let width: CGFloat = major ? 35 : 22
+                let rect = CGRect(x: (size.width - width) / 2, y: y - 1, width: width, height: major ? 2 : 1)
+                let shade = major ? Color.primary.opacity(0.5) : Color.secondary.opacity(0.3)
+                context.fill(Path(roundedRect: rect, cornerRadius: 1), with: .color(shade))
+            }
+            let marker = CGRect(x: (size.width - 48) / 2, y: middle - 1.5, width: 48, height: 3)
+            context.fill(Path(roundedRect: marker, cornerRadius: 1.5), with: .color(tint))
+        }
+        .allowsHitTesting(false)
+    }
+
+    private var drag: some Gesture {
+        DragGesture(minimumDistance: 2)
+            .onChanged { gesture in
+                if dragStart == nil {
+                    dragStart = shown
+                    dragStartValue = shown
+                }
+                guard let start = dragStart else { return }
+                let steps = Int((-gesture.translation.height / stepHeight).rounded())
+                let next = min(max(start + steps, range.lowerBound), range.upperBound)
+                guard next != shown else { return }
+                shown = next
+                hapticTick()
+            }
+            .onEnded { _ in
+                dragStart = nil
+                let final = shown
+                guard final != dragStartValue else { return }
+                onChange(Double(final))
+            }
+    }
+
+    private func hapticTick() {
+        let now = Date()
+        guard now.timeIntervalSince(lastHaptic) >= 0.05 else { return }
+        lastHaptic = now
+        haptics.selectionChanged()
+        haptics.prepare()
+    }
+}

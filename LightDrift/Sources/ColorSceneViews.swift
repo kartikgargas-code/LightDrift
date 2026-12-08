@@ -151,7 +151,7 @@ struct FollowsControl: View {
             segment("My", selected: !followsMain) { followsMain = false }
         }
         .padding(2)
-        .frame(width: 116)
+        .frame(maxWidth: .infinity)
         .background(RoundedRectangle(cornerRadius: 11, style: .continuous).fill(Color(UIColor.tertiarySystemGroupedBackground)))
     }
 
