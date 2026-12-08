@@ -68,6 +68,7 @@ final class BulbSession: ObservableObject, Identifiable {
     private var skippedRepeatCount = 0
     private var skippedLastLoggedAt = Date.distantPast
     private var isStopped = false
+    private var isSuspended = false
     private var heldOff = false
     private var holdReported = false
     private var connectionWaitReported = false
@@ -332,6 +333,35 @@ final class BulbSession: ObservableObject, Identifiable {
         }
     }
 
+    /// While the app is in the background with no silent audio, nothing is sent and no timer runs.
+    func setSuspended(_ suspended: Bool) {
+        guard suspended != isSuspended, !isStopped else { return }
+        isSuspended = suspended
+        if suspended {
+            timer?.invalidate()
+            timer = nil
+            flowWork?.cancel()
+            flowWork = nil
+            flowCheckWork?.cancel()
+            flowCheckWork = nil
+            fallbackWork?.cancel()
+            fallbackWork = nil
+            yeelightBrightnessWork?.cancel()
+            yeelightBrightnessWork = nil
+            yeelightPumpWork?.cancel()
+            yeelightPumpWork = nil
+            yeelightQueue.removeAll()
+            statusQueued = false
+            for (_, work) in powerRetryWorkItems { work.cancel() }
+            powerRetryWorkItems.removeAll()
+            log("resting while the app is in the background")
+        } else {
+            log("waking up")
+            startTimer()
+            connectFresh(reason: "the app came back to the foreground")
+        }
+    }
+
     func stop() {
         isStopped = true
         stopFlow()
@@ -346,6 +376,7 @@ final class BulbSession: ObservableObject, Identifiable {
     // MARK: - Loop
 
     private func startTimer() {
+        timer?.invalidate()
         let ticker = Timer(timeInterval: 0.25, repeats: true) { [weak self] _ in
             self?.step()
         }
@@ -354,7 +385,7 @@ final class BulbSession: ObservableObject, Identifiable {
     }
 
     private func step() {
-        guard !isStopped else { return }
+        guard !isStopped, !isSuspended else { return }
         let now = Date()
         if device.kind == .wiz {
             checkWiz(now: now)
@@ -411,7 +442,8 @@ final class BulbSession: ObservableObject, Identifiable {
         if !isReachable {
             due = now.timeIntervalSince(lastProbeAt) >= 3.0
         } else {
-            due = now.timeIntervalSince(lastProbeAt) >= 5.0
+            // Anything received counts as alive, so it is asked only after 15 seconds of silence.
+            due = now.timeIntervalSince(lastHeardAt) >= 15.0
         }
         guard due else { return }
 
@@ -579,10 +611,12 @@ final class BulbSession: ObservableObject, Identifiable {
             return
         }
 
-        // Any line from the bulb counts as alive, so it is asked only after 15 seconds of silence.
-        guard now.timeIntervalSince(lastHeardAt) >= 15.0 else { return }
+        // Anything received counts as alive, so it is asked only after 15 seconds of silence.
+        // While the bulb is lost it is checked every 3 seconds instead.
+        let gap: TimeInterval = isReachable ? 15.0 : 3.0
+        guard now.timeIntervalSince(lastHeardAt) >= gap else { return }
         guard !statusQueued else { return }
-        guard now.timeIntervalSince(lastProbeAt) >= 15.0 else { return }
+        guard now.timeIntervalSince(lastProbeAt) >= gap else { return }
 
         if !connectionReady {
             connectFresh(reason: "nothing has been heard for 15 seconds")
