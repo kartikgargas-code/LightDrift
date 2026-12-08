@@ -24,12 +24,6 @@ struct ColorGrid: View {
     let onMoveRight: (UUID) -> Void
     let onDelete: (UUID) -> Void
 
-    @State private var picking: PickedColor?
-
-    private struct PickedColor: Identifiable {
-        let id: UUID
-    }
-
     private var columns: [GridItem] {
         [GridItem(.adaptive(minimum: 64, maximum: 88), spacing: 12, alignment: .leading)]
     }
@@ -44,15 +38,15 @@ struct ColorGrid: View {
                 addTile
             }
         }
-        .sheet(item: $picking) { item in
-            SystemColorPicker(color: binding(item.id))
-        }
     }
 
     /// A plain button: a tap opens Apple's own color picker, the long press opens the menu.
     private func colorTile(_ color: BulbColor) -> some View {
         Button {
-            picking = PickedColor(id: color.id)
+            let writer = binding(color.id)
+            ColorPickerPresenter.shared.present(startingColor: color.color) { picked in
+                writer.wrappedValue = picked
+            }
         } label: {
             ColorTile(color: color.color)
         }
@@ -106,37 +100,39 @@ struct ColorGrid: View {
     }
 }
 
-/// Apple's own color picker, wrapped so a plain button can open it.
-/// Every change is written straight through, and its own close button dismisses it.
-struct SystemColorPicker: UIViewControllerRepresentable {
-    @Binding var color: Color
+/// Apple's own color picker, presented straight from the screen the user is on.
+/// Presented this way it keeps its own close button and fills the sheet, so no empty
+/// area is left at the bottom. Every change is written through as the finger moves.
+final class ColorPickerPresenter: NSObject, UIColorPickerViewControllerDelegate {
+    static let shared = ColorPickerPresenter()
 
-    func makeUIViewController(context: Context) -> UIColorPickerViewController {
+    private var onChange: ((Color) -> Void)?
+
+    func present(startingColor: Color, onChange: @escaping (Color) -> Void) {
+        guard let host = ColorPickerPresenter.topViewController() else { return }
+        self.onChange = onChange
+
         let picker = UIColorPickerViewController()
         picker.supportsAlpha = false
-        picker.selectedColor = UIColor(color)
-        picker.delegate = context.coordinator
-        return picker
+        picker.selectedColor = UIColor(startingColor)
+        picker.delegate = self
+        picker.modalPresentationStyle = .pageSheet
+        host.present(picker, animated: true)
     }
 
-    func updateUIViewController(_ picker: UIColorPickerViewController, context: Context) {
-        context.coordinator.color = $color
+    func colorPickerViewController(_ viewController: UIColorPickerViewController, didSelect color: UIColor, continuously: Bool) {
+        onChange?(Color(color))
     }
 
-    func makeCoordinator() -> Coordinator {
-        Coordinator(color: $color)
-    }
-
-    final class Coordinator: NSObject, UIColorPickerViewControllerDelegate {
-        var color: Binding<Color>
-
-        init(color: Binding<Color>) {
-            self.color = color
+    private static func topViewController() -> UIViewController? {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let scene = scenes.first { $0.activationState == .foregroundActive } ?? scenes.first
+        let window = scene?.windows.first { $0.isKeyWindow } ?? scene?.windows.first
+        var top = window?.rootViewController
+        while let presented = top?.presentedViewController {
+            top = presented
         }
-
-        func colorPickerViewController(_ viewController: UIColorPickerViewController, didSelect color: UIColor, continuously: Bool) {
-            self.color.wrappedValue = Color(color)
-        }
+        return top
     }
 }
 
