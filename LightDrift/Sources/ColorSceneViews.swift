@@ -146,21 +146,24 @@ struct FollowsControl: View {
     @Environment(\.textScale) private var textScale
 
     var body: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: 2) {
             segment("Main", selected: followsMain) { followsMain = true }
             segment("My", selected: !followsMain) { followsMain = false }
         }
+        .padding(2)
+        .frame(width: 116)
+        .background(RoundedRectangle(cornerRadius: 11, style: .continuous).fill(Color(UIColor.tertiarySystemGroupedBackground)))
     }
 
     private func segment(_ title: String, selected: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Text(title)
-                .font(.system(size: 20 * textScale, weight: .semibold))
-                .frame(maxWidth: .infinity, minHeight: 48)
+                .font(.system(size: 14 * textScale, weight: .semibold))
+                .frame(maxWidth: .infinity, minHeight: 36)
                 .foregroundColor(selected ? .white : .primary)
                 .background(
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .fill(selected ? accent : Color(UIColor.secondarySystemBackground))
+                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .fill(selected ? accent : Color.clear)
                 )
         }
         .buttonStyle(.plain)

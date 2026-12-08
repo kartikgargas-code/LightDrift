@@ -2,23 +2,18 @@ import SwiftUI
 
 struct BulbRow: View {
     @ObservedObject var model: AppModel
+    @ObservedObject var live: BulbLiveStatus
     let bulb: BulbDevice
     let showMain: () -> Void
     @State private var openMine = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            heading
-            BulbPowerButton(model: model, live: model.live, bulb: bulb)
-            FollowsControl(followsMain: Binding(
-                get: { bulb.followsMain },
-                set: { model.setFollowsMain(bulb.id, $0) }
-            ))
-        }
-        .padding(.vertical, 6)
-        .contentShape(Rectangle())
-        .onTapGesture {
-            if bulb.followsMain { showMain() } else { openMine = true }
+        ControlCard {
+            VStack(alignment: .leading, spacing: 14) {
+                heading
+                Divider()
+                colorRow
+            }
         }
         .background(
             NavigationLink(isActive: $openMine) {
@@ -28,48 +23,99 @@ struct BulbRow: View {
             }
             .hidden()
         )
-        .accessibilityElement(children: .contain)
-        .accessibilityHint(bulb.followsMain ? "Opens Main" : "Opens this bulb's colors")
     }
 
     private var heading: some View {
-        HStack(spacing: 8) {
-            VStack(alignment: .leading, spacing: 3) {
-                Text(bulb.name).font(.headline)
-                Text(bulb.address)
-                    .font(.caption)
-                    .foregroundColor(.secondary)
+        HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 5) {
+                Text(bulb.name)
+                    .font(.headline)
+                HStack(spacing: 6) {
+                    Circle()
+                        .fill(statusColor)
+                        .frame(width: 8, height: 8)
+                    Text(statusLabel)
+                        .font(.subheadline)
+                        .foregroundColor(.secondary)
+                }
             }
             Spacer()
-            Image(systemName: "chevron.right")
-                .font(.footnote)
-                .foregroundColor(.secondary)
+            BulbPowerButton(model: model, live: live, bulb: bulb)
         }
     }
 
+    private var colorRow: some View {
+        HStack(spacing: 10) {
+            FollowsControl(followsMain: Binding(
+                get: { bulb.followsMain },
+                set: { model.setFollowsMain(bulb.id, $0) }
+            ))
+            colorPreview
+            Spacer(minLength: 0)
+            Button {
+                if bulb.followsMain { showMain() } else { openMine = true }
+            } label: {
+                Image(systemName: "chevron.right")
+                    .font(.body.weight(.semibold))
+                    .foregroundColor(.secondary)
+                    .frame(width: 36, height: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(bulb.followsMain ? "Open Main" : "Edit My colors")
+        }
+    }
+
+    private var colorPreview: some View {
+        HStack(spacing: 4) {
+            ForEach(Array(activeColors.prefix(3))) { color in
+                Circle()
+                    .fill(color.color)
+                    .frame(width: 14, height: 14)
+            }
+            if activeColors.count > 3 {
+                Text("+\(activeColors.count - 3)")
+                    .font(.caption2)
+                    .foregroundColor(.secondary)
+            }
+        }
+        .accessibilityHidden(true)
+    }
+
+    private var activeColors: [BulbColor] {
+        if !bulb.followsMain { return bulb.ownColors }
+        return model.settings.mode == .oneColor ? [model.settings.mainColor] : model.settings.colors
+    }
+
+    private var statusLabel: String {
+        guard let on = model.session(for: bulb.id)?.displayedPower else { return "Not answering" }
+        return on ? "On" : "Off"
+    }
+
+    private var statusColor: Color {
+        guard let on = model.session(for: bulb.id)?.displayedPower else { return .gray }
+        return on ? .green : .orange
+    }
 }
 
-/// The bulb's power button lives on its own so a live bulb update only redraws this small circle.
+/// The bulb's power button keeps the existing on/off behavior inside the compact card.
 struct BulbPowerButton: View {
     @ObservedObject var model: AppModel
     @ObservedObject var live: BulbLiveStatus
     let bulb: BulbDevice
 
     var body: some View {
-        HStack(spacing: 12) {
-            Button {
-                model.setBulbPower(bulb.id, on: nextPower)
-            } label: {
-                Image(systemName: "power")
-                    .font(.title3.bold())
-                    .foregroundColor(.white)
-                    .frame(width: 46, height: 46)
-                    .background(Circle().fill(powerColor))
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel(powerAccessibility)
-            Spacer()
+        Button {
+            model.setBulbPower(bulb.id, on: nextPower)
+        } label: {
+            Image(systemName: "power")
+                .font(.title3.bold())
+                .foregroundColor(.white)
+                .frame(width: 46, height: 46)
+                .background(Circle().fill(powerColor))
         }
+        .buttonStyle(.plain)
+        .accessibilityLabel(powerAccessibility)
     }
 
     private var nextPower: Bool {
