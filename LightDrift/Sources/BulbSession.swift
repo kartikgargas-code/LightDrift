@@ -208,6 +208,12 @@ final class BulbSession: ObservableObject, Identifiable {
         sceneStart = clockStart
 
         guard !isSuspended else { return }
+        // A WiZ bulb is driven by the step timer. When a plan starts or changes, the first frame goes
+        // out here, so an On press shows colors in the same step instead of waiting for another event.
+        if device.kind == .wiz && (baseChanged || !wasRunning) {
+            tickWiz(now: Date())
+            return
+        }
         guard device.kind == .yeelight else { return }
         let reason = brightnessOnly ? "brightness slider" : "main control changed"
         if solid {
@@ -315,7 +321,7 @@ final class BulbSession: ObservableObject, Identifiable {
             solidSent = false
         } else {
             sendYeelight(["method": "set_power", "params": ["on", "smooth", 500]], label: "on (power button)", kind: .power)
-            reapplyYeelightPlan(reason: "power button")
+            // The plan is applied by the model right after this call, in the same step.
         }
     }
 

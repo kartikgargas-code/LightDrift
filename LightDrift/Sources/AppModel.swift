@@ -31,7 +31,13 @@ final class AppModel: ObservableObject {
     private var sceneStart: Date?
     private var driverClockStart = Date()
     private var runningName = "My colors"
-    private var manuallyRunningBulbs = Set<UUID>()
+    /// The one Main clock, shared by every bulb that follows Main.
+    /// It runs while at least one Main-following bulb is on, whatever the bulb types are.
+    private var mainClockStart: Date?
+    /// Set while several bulb settings change at once, so the plan is applied once at the end.
+    private var suppressSync = false
+    /// The last plan line logged for each bulb, so an unchanged plan is not logged twice.
+    private var lastPlanLine: [UUID: String] = [:]
     private var saveWorkItem: DispatchWorkItem?
     private var isInBackground = false
     private var wizScenePaused = false
@@ -46,10 +52,10 @@ final class AppModel: ObservableObject {
         if settings.bulbs.isEmpty {
             return "Add a bulb to get started"
         }
+        if settings.mode == .oneColor { return "One color" }
         if isRunning {
             return "Running: \(runningName)"
         }
-        if settings.mode == .oneColor { return "One color" }
         return answeringCount > 0 ? "Bulb found" : "Bulb not answering, waiting"
     }
 
@@ -62,7 +68,7 @@ final class AppModel: ObservableObject {
     }
 
     var scenesAreRunning: Bool { isRunning }
-    var canStopScene: Bool { isRunning || !manuallyRunningBulbs.isEmpty }
+    var canStopScene: Bool { isRunning }
 
     private var answeringCount: Int {
         sessions.filter { $0.isReachable }.count
@@ -109,39 +115,44 @@ final class AppModel: ObservableObject {
 
     func turnOff(source: String = "Off") {
         Log.line("\(source) pressed")
-        stopScene()
-        manuallyRunningBulbs.removeAll()
+        suppressSync = true
         settings.runIntent = .stoppedByMe
         for index in settings.bulbs.indices { settings.bulbs[index].isHeldOff = true }
+        suppressSync = false
         sessions.forEach { $0.powerOff() }
+        stopScene(reason: "\(source) pressed")
+        syncSceneToSessions(reason: "\(source) pressed")
     }
 
     func stopMainScene() {
         Log.line("Stop pressed")
-        stopScene()
-        manuallyRunningBulbs.removeAll()
+        suppressSync = true
         settings.runIntent = .stoppedByMe
         for index in settings.bulbs.indices where settings.bulbs[index].followsMain {
             settings.bulbs[index].isHeldOff = true
         }
+        suppressSync = false
         sessions.forEach { session in
             if settings.bulbs.first(where: { $0.id == session.id })?.followsMain == true {
                 session.powerOff()
             }
         }
+        stopScene(reason: "Stop pressed")
+        syncSceneToSessions(reason: "Stop pressed")
     }
 
-    private func stopScene() {
-        guard isRunning else { return }
+    /// Stops the Main clock. One bulb's Off never calls this: only Stop, every bulb off, or leaving a scene.
+    private func stopScene(reason: String = "scene stopped") {
+        guard isRunning || mainClockStart != nil else { return }
+        mainClockStart = nil
         isRunning = false
         sceneStart = nil
         runningSceneID = nil
-        syncSceneToSessions()
-        Log.line("scene stopped: \(runningName)")
+        Log.line("main scene clock stopped (\(reason))")
     }
 
     func runScene(_ scene: LightScene) {
-        stopScene()
+        stopScene(reason: "another scene was chosen")
         settings.mode = .scene
         settings.colors = scene.colors
         settings.style = scene.style
@@ -158,29 +169,30 @@ final class AppModel: ObservableObject {
         return "My colors"
     }
 
+    /// Start: every Main-following bulb is switched on, and the shared plan is applied to each at once.
     private func beginRunning(name: String) {
-        let requestedSceneID = runningSceneID
-        stopScene()
-        runningSceneID = requestedSceneID
         runningName = name
-        manuallyRunningBulbs.removeAll()
-        isRunning = true
-        sceneStart = Date()
-        driverClockStart = sceneStart ?? Date()
         settings.runIntent = .runningScene
         settings.lastSceneName = name
         settings.lastSceneID = runningSceneID
+        suppressSync = true
         wizScenePaused = false
         for index in settings.bulbs.indices where settings.bulbs[index].followsMain {
             settings.bulbs[index].isHeldOff = false
         }
-        sessions.forEach { session in
-            if settings.bulbs.first(where: { $0.id == session.id })?.followsMain == true {
-                session.freshConnection(reason: "Start pressed")
-                session.powerOn()
-            }
+        suppressSync = false
+        mainClockStart = Date()
+        driverClockStart = mainClockStart ?? Date()
+        sceneStart = mainClockStart
+        isRunning = true
+        Log.line("main scene clock started (Start pressed)")
+        for session in sessions {
+            guard let bulb = settings.bulbs.first(where: { $0.id == session.id }), bulb.followsMain else { continue }
+            session.update(bulb)
+            session.freshConnection(reason: "Start pressed")
+            session.powerOn()
         }
-        syncSceneToSessions()
+        syncSceneToSessions(reason: "start pressed")
         Log.line("scene started: \(name)")
     }
 
@@ -209,13 +221,14 @@ final class AppModel: ObservableObject {
     }
 
     func setMode(_ mode: ControlMode) {
-        if mode == .oneColor {
-            stopScene()
-            manuallyRunningBulbs.removeAll()
-            settings.runIntent = .stoppedByMe
-            driverClockStart = Date()
-        }
+        suppressSync = true
         settings.mode = mode
+        if mode == .oneColor {
+            settings.runIntent = .stoppedByMe
+            runningSceneID = nil
+        }
+        suppressSync = false
+        updateMainClock(reason: "Main: \(mode.label)")
         if mode == .oneColor {
             sessions.forEach { session in
                 if let bulb = settings.bulbs.first(where: { $0.id == session.id }), bulb.followsMain && !bulb.isHeldOff {
@@ -223,56 +236,52 @@ final class AppModel: ObservableObject {
                 }
             }
         }
+        syncSceneToSessions(reason: "Main: \(mode.label)")
         Log.line("Main: \(mode.label)")
     }
 
     func allOn() {
         Log.line("All on pressed")
+        suppressSync = true
         for index in settings.bulbs.indices { settings.bulbs[index].isHeldOff = false }
-        if settings.mode == .scene {
-            sessions.forEach { session in
-                if settings.bulbs.first(where: { $0.id == session.id })?.followsMain == false {
-                    session.powerOn()
-                }
-            }
-            if settings.colors.isEmpty {
-                sessions.forEach { session in
-                    if settings.bulbs.first(where: { $0.id == session.id })?.followsMain == true {
-                        session.powerOn()
-                    }
-                }
-            } else {
-                turnOn()
-            }
-        } else {
-            sessions.forEach { $0.powerOn() }
-            syncSceneToSessions()
-        }
+        suppressSync = false
+        updateMainClock(reason: "all bulbs on")
+        sessions.forEach { $0.powerOn() }
+        syncSceneToSessions(reason: "all bulbs on")
     }
 
+    /// One bulb's power. It changes that bulb only: the shared Main clock and the other bulbs stay as they are.
     func setBulbPower(_ id: UUID, on: Bool) {
         guard let index = settings.bulbs.firstIndex(where: { $0.id == id }) else { return }
-        let name = settings.bulbs[index].name
+        let bulb = settings.bulbs[index]
+        let name = bulb.name
         Log.line("\(name): \(on ? "On" : "Off") pressed")
+        suppressSync = true
         settings.bulbs[index].isHeldOff = !on
+        suppressSync = false
+        updateMainClock(reason: on ? "\(name) on" : "\(name) off")
+        let bulbSession = session(for: id)
+        bulbSession?.update(settings.bulbs[index])
         if on {
-            if settings.mode == .scene && settings.bulbs[index].followsMain && !isRunning {
-                driverClockStart = Date()
-                manuallyRunningBulbs.insert(id)
-            }
-            session(for: id)?.powerOn()
+            wizScenePaused = false
+            bulbSession?.powerOn()
         } else {
-            manuallyRunningBulbs.remove(id)
-            session(for: id)?.powerOff()
+            bulbSession?.powerOff()
         }
-        if on { wizScenePaused = false }
-        syncSceneToSessions()
+        // The plan goes out in the same step as the On press, never after another event.
+        syncSceneToSessions(reason: on ? "\(name) on" : "\(name) off")
     }
 
     func setFollowsMain(_ id: UUID, _ follows: Bool) {
         guard let index = settings.bulbs.firstIndex(where: { $0.id == id }) else { return }
+        let name = settings.bulbs[index].name
+        suppressSync = true
         settings.bulbs[index].followsMain = follows
-        Log.line("\(settings.bulbs[index].name): follows \(follows ? "Main" : "My")")
+        suppressSync = false
+        Log.line("\(name): follows \(follows ? "Main" : "My")")
+        updateMainClock(reason: "\(name) follows \(follows ? "Main" : "My")")
+        // The new plan reaches this bulb at once, whatever the other bulbs are doing.
+        syncSceneToSessions(reason: "\(name) follows \(follows ? "Main" : "My")")
     }
 
     var mainColorBinding: Binding<Color> {
@@ -612,24 +621,79 @@ final class AppModel: ObservableObject {
             .store(in: &cancellables)
     }
 
-    private func syncSceneToSessions() {
+    /// One Main clock, read by every Main-following bulb. Start and stop never depend on which bulb was pressed.
+    private func updateMainClock(reason: String) {
+        let planColors = settings.mode == .scene ? settings.colors : [settings.mainColor]
+        let anyMainOn = settings.bulbs.contains { $0.followsMain && !$0.isHeldOff }
+        let shouldRun = anyMainOn && !planColors.isEmpty
+        if shouldRun && mainClockStart == nil {
+            mainClockStart = Date()
+            driverClockStart = mainClockStart ?? Date()
+            Log.line("main scene clock started (\(reason))")
+        } else if !shouldRun && mainClockStart != nil {
+            mainClockStart = nil
+            Log.line("main scene clock stopped (\(reason))")
+        }
+        isRunning = mainClockStart != nil
+    }
+
+    /// The plan for one bulb. The same source feeds the WiZ driver and the Yeelight driver.
+    private func planFor(bulb: BulbDevice, mainRunning: Bool) -> BulbPlan {
+        if bulb.followsMain {
+            let sceneMode = settings.mode == .scene
+            let colors = sceneMode ? settings.colors : [settings.mainColor]
+            let solid = !sceneMode
+            let active = !bulb.isHeldOff && !colors.isEmpty && (solid || mainRunning)
+            return BulbPlan(
+                source: colors.isEmpty ? "none" : (sceneMode ? "Main scene" : "Main color"),
+                colors: colors,
+                style: solid ? .jump : settings.style,
+                speed: solid ? 60 : settings.speed,
+                brightness: settings.brightness,
+                solid: solid,
+                active: active
+            )
+        }
+        let colors = bulb.ownColors
+        let solid = colors.count == 1
+        return BulbPlan(
+            source: colors.isEmpty ? "none" : "My",
+            colors: colors,
+            style: solid ? .fade : bulb.ownStyle,
+            speed: bulb.ownSpeed,
+            brightness: bulb.ownBrightness,
+            solid: solid,
+            active: !bulb.isHeldOff && !colors.isEmpty
+        )
+    }
+
+    private func syncSceneToSessions(reason: String = "plan changed") {
+        let mainRunning = mainClockStart != nil
         for session in sessions {
             guard let bulb = settings.bulbs.first(where: { $0.id == session.id }) else { continue }
-            let bulbColors = bulb.followsMain ? (settings.mode == .scene ? settings.colors : [settings.mainColor]) : bulb.ownColors
-            let solid = bulb.followsMain ? settings.mode == .oneColor : bulbColors.count == 1
-            let active = !bulbColors.isEmpty && (!bulb.followsMain || settings.mode == .oneColor || isRunning || manuallyRunningBulbs.contains(session.id))
-                && !(bulb.kind == .wiz && wizScenePaused)
+            let plan = planFor(bulb: bulb, mainRunning: mainRunning)
+            let active = plan.active && !(bulb.kind == .wiz && wizScenePaused)
+            logPlan(bulb: bulb, plan: plan, mainRunning: mainRunning, active: active, reason: reason)
             session.setScene(
                 active: active,
-                colors: bulbColors,
-                style: bulb.followsMain ? (solid ? .jump : settings.style) : (solid ? .fade : bulb.ownStyle),
-                speed: bulb.followsMain ? (solid ? 60 : settings.speed) : bulb.ownSpeed,
-                brightness: bulb.followsMain ? settings.brightness : bulb.ownBrightness,
-                solid: solid,
+                colors: plan.colors,
+                style: plan.style,
+                speed: plan.speed,
+                brightness: plan.brightness,
+                solid: plan.solid,
                 clockStart: driverClockStart
             )
         }
         updateScreenAwake()
+    }
+
+    /// One line for every bulb whose plan changed, so the Log shows why a bulb sends or stays quiet.
+    private func logPlan(bulb: BulbDevice, plan: BulbPlan, mainRunning: Bool, active: Bool, reason: String) {
+        let willSend = active && !plan.colors.isEmpty
+        let line = "plan \(bulb.name): source=\(plan.source), running=\(mainRunning ? "yes" : "no"), colors=\(plan.colors.count), will send=\(willSend ? "yes" : "no"), why=\(reason)"
+        guard lastPlanLine[bulb.id] != line else { return }
+        lastPlanLine[bulb.id] = line
+        Log.line(line)
     }
 
     private func storeDevice(_ device: BulbDevice) {
@@ -643,14 +707,10 @@ final class AppModel: ObservableObject {
     }
 
     private func bulbCameBack(_ session: BulbSession) {
-        if isRunning {
-            let enabled = settings.bulbs.first(where: { $0.id == session.id })?.followsMain ?? false
-            if enabled {
-                Log.line("\(session.displayName): scene restarted")
-            }
-            return
-        }
-        guard settings.resumeLastScene, settings.runIntent == .runningScene else { return }
+        // A bulb that comes back gets the current plan at once, whatever the other bulbs are doing.
+        updateMainClock(reason: "\(session.displayName) came back")
+        syncSceneToSessions(reason: "\(session.displayName) came back")
+        guard !isRunning, settings.resumeLastScene, settings.runIntent == .runningScene else { return }
         Log.line("\(session.displayName): scene restarted")
         DispatchQueue.main.async { [weak self] in
             guard let self = self, !self.isRunning else { return }
@@ -790,9 +850,10 @@ final class AppModel: ObservableObject {
     private func appWillEnterForeground() {
         isInBackground = false
         wizScenePaused = false
-        driverClockStart = Date()
+        driverClockStart = mainClockStart ?? Date()
         applySuspension()
-        syncSceneToSessions()
+        updateMainClock(reason: "app came back")
+        syncSceneToSessions(reason: "app came back")
         Log.line("foreground: reconnected")
         if settings.resumeLastScene && settings.runIntent == .runningScene && !isRunning {
             restoreLastScene()
@@ -809,6 +870,7 @@ final class AppModel: ObservableObject {
         } else {
             scheduleSave()
         }
+        guard !suppressSync else { return }
         syncSessions()
     }
 
@@ -831,14 +893,12 @@ final class AppModel: ObservableObject {
     }
 
     private func wizBulbIsShowingColors() -> Bool {
-        sessions.contains { session in
+        let mainRunning = mainClockStart != nil
+        return sessions.contains { session in
             guard session.kind == .wiz else { return false }
             guard let bulb = settings.bulbs.first(where: { $0.id == session.id }) else { return false }
-            guard !bulb.isHeldOff else { return false }
-            let bulbColors = bulb.followsMain ? (settings.mode == .scene ? settings.colors : [settings.mainColor]) : bulb.ownColors
-            guard !bulbColors.isEmpty else { return false }
-            guard bulb.followsMain else { return true }
-            return settings.mode == .oneColor || isRunning || manuallyRunningBulbs.contains(session.id)
+            let plan = planFor(bulb: bulb, mainRunning: mainRunning)
+            return plan.active && !plan.colors.isEmpty
         }
     }
 
@@ -851,4 +911,15 @@ final class AppModel: ObservableObject {
         saveWorkItem = item
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.4, execute: item)
     }
+}
+
+/// What one bulb should show now. It is built in one place for every bulb type.
+private struct BulbPlan {
+    let source: String
+    let colors: [BulbColor]
+    let style: ColorStyle
+    let speed: Double
+    let brightness: Double
+    let solid: Bool
+    let active: Bool
 }

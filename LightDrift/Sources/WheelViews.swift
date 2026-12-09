@@ -170,6 +170,7 @@ struct VerticalValueWheel: View {
     @State private var dragStartValue = 0
     @State private var lastHaptic = Date.distantPast
     @State private var haptics = UISelectionFeedbackGenerator()
+    @State private var impacts = UIImpactFeedbackGenerator(style: .medium)
     private let stepHeight: CGFloat = 28
 
     init(title: String, range: ClosedRange<Int>, unit: String, value: Double, onChange: @escaping (Double) -> Void) {
@@ -212,7 +213,10 @@ struct VerticalValueWheel: View {
             shown = Int(min(max(newValue.rounded(), Double(range.lowerBound)), Double(range.upperBound)))
             visualValue = Double(shown)
         }
-        .onAppear { haptics.prepare() }
+        .onAppear {
+            haptics.prepare()
+            impacts.prepare()
+        }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(title)
         .accessibilityValue("\(shown)\(unit)")
@@ -236,6 +240,7 @@ struct VerticalValueWheel: View {
     }
 
     /// Finger movement has the opposite sign from the value: up is negative height and raises it.
+    /// The list follows the finger and the value lands on a whole step.
     private var drag: some Gesture {
         DragGesture(minimumDistance: 2)
             .onChanged { gesture in
@@ -246,10 +251,15 @@ struct VerticalValueWheel: View {
                 guard let start = dragStart else { return }
                 let steps = Int((-gesture.translation.height / stepHeight).rounded())
                 let next = min(max(start + steps, range.lowerBound), range.upperBound)
+                let raw = Double(start) - Double(gesture.translation.height / stepHeight)
+                visualValue = min(max(raw, Double(range.lowerBound)), Double(range.upperBound))
                 guard next != shown else { return }
                 shown = next
-                visualValue = Double(next)
-                hapticTick()
+                if next == range.lowerBound || next == range.upperBound {
+                    hapticEnd()
+                } else {
+                    hapticTick()
+                }
             }
             .onEnded { gesture in
                 let extra = min(max(gesture.predictedEndTranslation.height - gesture.translation.height, -4 * stepHeight), 4 * stepHeight)
@@ -266,10 +276,17 @@ struct VerticalValueWheel: View {
 
     private func hapticTick() {
         let now = Date()
-        guard now.timeIntervalSince(lastHaptic) >= 0.05 else { return }
+        guard now.timeIntervalSince(lastHaptic) >= 0.02 else { return }
         lastHaptic = now
         haptics.selectionChanged()
         haptics.prepare()
+    }
+
+    /// A slightly stronger tap at the smallest and the largest value, so both ends can be felt.
+    private func hapticEnd() {
+        lastHaptic = Date()
+        impacts.impactOccurred(intensity: 0.8)
+        impacts.prepare()
     }
 }
 
@@ -289,7 +306,7 @@ private struct WheelNumberRuler: View, Animatable {
         GeometryReader { geometry in
             ZStack {
                 RoundedRectangle(cornerRadius: ControlSize.buttonRadius, style: .continuous)
-                    .fill(accent.opacity(0.22))
+                    .fill(accent.opacity(0.32))
                     .frame(height: stepHeight + 4)
                 Canvas { context, size in
                     let middle = size.height / 2
@@ -298,12 +315,14 @@ private struct WheelNumberRuler: View, Animatable {
                     let last = min(range.upperBound, Int(position.rounded(.up)) + reach)
                     guard first <= last else { return }
                     for tickValue in first...last {
-                        let y = middle - CGFloat(Double(tickValue) - position) * stepHeight
+                        // Native picker order: smaller values sit ABOVE the centre and larger ones BELOW.
+                        // Dragging up slides a larger number into the band, so the value goes up.
+                        let y = middle + CGFloat(Double(tickValue) - position) * stepHeight
                         guard y > -stepHeight, y < size.height + stepHeight else { continue }
                         let distance = abs(Double(tickValue) - position)
                         let shade = distance < 0.5 ? Color.primary : Color.secondary.opacity(max(0.2, 0.72 - distance * 0.18))
                         let label = Text("\(tickValue)")
-                            .font(.system(size: distance < 0.5 ? 22 : 18, weight: distance < 0.5 ? .bold : .medium))
+                            .font(.system(size: distance < 0.5 ? 24 : 17, weight: distance < 0.5 ? .bold : .medium))
                             .foregroundColor(shade)
                         context.draw(context.resolve(label), at: CGPoint(x: size.width / 2, y: y))
                     }
