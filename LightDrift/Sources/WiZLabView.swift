@@ -21,6 +21,9 @@ struct WiZLabView: View {
                         Text("One UDP message per button, port 38899. Buttons 1 to 4 read only.")
                             .font(.caption)
                             .foregroundColor(.secondary)
+                        Text("Tests 7, 9 and 10 turn the bulb on white first, then send the test message.")
+                            .font(.caption)
+                            .foregroundColor(.secondary)
                     }
                 }
 
@@ -43,6 +46,8 @@ struct WiZLabView: View {
                     }
                 }
 
+                experimentSection
+
                 SettingsGroup(title: "Last reply") {
                     Text(probe.reply.isEmpty ? "No reply yet." : probe.reply)
                         .font(.system(.caption, design: .monospaced))
@@ -55,6 +60,64 @@ struct WiZLabView: View {
             .padding(.bottom, 100)
         }
         .navigationTitle("WiZ lab")
+    }
+
+    private var experimentSection: some View {
+        SettingsGroup(title: "Experiment") {
+            VStack(alignment: .leading, spacing: 10) {
+                Button {
+                    send(afterOn: true, "7. setEffect stepTime 2000", json: #"{"method":"setEffect","params":{"preview":{"state":1,"duration":6,"stepTime":[2000,2000,2000,2000],"elm":[{"color":[255,0,0,0,0]},{"color":[0,255,0,0,0]},{"color":[0,0,255,0,0]}]}}}"#)
+                } label: {
+                    Label("7. setEffect stepTime 2000", systemImage: "paperplane")
+                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                }
+                Text("The document shows stepTime as a 4-number list and gives no unit. This test sends 2000 for each step, which should mean 1 second per step if it counts in milliseconds.")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+
+                Divider()
+
+                Text("8. setEffect run or play: skipped. The document does not describe run or play fields for setEffect, so nothing was sent.")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+
+                Divider()
+
+                Button {
+                    send(afterOn: true, "9. setPilot scene 4", json: #"{"method":"setPilot","params":{"state":true,"sceneId":4,"speed":100,"dimming":100}}"#)
+                } label: {
+                    Label("9. setPilot scene 4", systemImage: "paperplane")
+                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                }
+                Text("Scene 4 is Party. The bulb should change to a moving pattern.")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+
+                Divider()
+
+                Button {
+                    send(afterOn: true, "10. setPilot schdPsetId 1000", json: #"{"method":"setPilot","params":{"state":true,"schdPsetId":1000}}"#)
+                } label: {
+                    Label("10. setPilot schdPsetId 1000", systemImage: "paperplane")
+                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                }
+                Text("The document lists schdPsetId as a scheduler preset number. It does not say what value is valid.")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+            }
+        }
+    }
+
+    private func send(afterOn: Bool, _ title: String, json: String) {
+        guard let bulb = bulb else {
+            Log.line("WiZ lab \(title): no saved WiZ bulb")
+            return
+        }
+        if afterOn {
+            probe.sendAfterOn(json, label: title, to: bulb.address)
+        } else {
+            probe.send(json, label: title, to: bulb.address)
+        }
     }
 
     private func button(_ title: String, json: String) -> some View {
@@ -75,7 +138,18 @@ struct WiZLabView: View {
 final class WiZProbe: ObservableObject {
     @Published private(set) var reply = ""
 
+    /// Full white at full brightness, so the bulb is visibly on before every test.
+    static let onMessage = #"{"method":"setPilot","params":{"state":true,"r":255,"g":255,"b":255,"dimming":100}}"#
+
     private var connection: NWConnection?
+
+    /// Turns the bulb on first, then sends the test message.
+    func sendAfterOn(_ json: String, label: String, to address: String) {
+        send(Self.onMessage, label: "\(label) pre-on", to: address)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
+            self?.send(json, label: label, to: address)
+        }
+    }
 
     func send(_ json: String, label: String, to address: String) {
         let clean = address.trimmingCharacters(in: .whitespaces)
