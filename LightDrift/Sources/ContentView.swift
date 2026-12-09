@@ -538,6 +538,8 @@ struct SettingsTab: View {
         .navigationTitle("Settings")
     }
 
+    @State private var showWiZLab = false
+
     private var bulbsSection: some View {
         SettingsGroup(title: "Bulbs") {
             VStack(alignment: .leading, spacing: 12) {
@@ -593,13 +595,26 @@ struct SettingsTab: View {
     }
 
     private var logSection: some View {
-        SettingsGroup(title: "Log") {
-            NavigationLink {
-                LogView()
-            } label: {
-                Label("Open Log", systemImage: "doc.text")
-                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Log")
+                .font(.caption.weight(.semibold))
+                .foregroundColor(.secondary)
+                .padding(.leading, 4)
+                .contentShape(Rectangle())
+                .onLongPressGesture(minimumDuration: 1.0) {
+                    showWiZLab = true
+                }
+            ControlCard {
+                NavigationLink {
+                    LogView()
+                } label: {
+                    Label("Open Log", systemImage: "doc.text")
+                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                }
             }
+        }
+        .navigationDestination(isPresented: $showWiZLab) {
+            WiZLabView(model: model)
         }
     }
 
