@@ -14,6 +14,7 @@ final class BulbFinder {
     private var nextNumber = 1
     private var found: [WiZFound] = []
     private var isRunning = false
+    private var activeConnections: [NWConnection] = []
     private var completion: (([WiZFound]) -> Void)?
 
     private let batchSize = 30
@@ -30,6 +31,14 @@ final class BulbFinder {
 
     func cancel() {
         isRunning = false
+        queue.async { [weak self] in
+            guard let self = self else { return }
+            for connection in self.activeConnections {
+                connection.stateUpdateHandler = nil
+                connection.cancel()
+            }
+            self.activeConnections.removeAll()
+        }
     }
 
     private func scanBatch() {
@@ -57,6 +66,7 @@ final class BulbFinder {
             batch.append(conn)
         }
         nextNumber = end + 1
+        activeConnections = batch
 
         queue.asyncAfter(deadline: .now() + batchWait) { [weak self] in
             guard let self = self else { return }
@@ -64,6 +74,7 @@ final class BulbFinder {
                 conn.stateUpdateHandler = nil
                 conn.cancel()
             }
+            self.activeConnections.removeAll()
             self.scanBatch()
         }
     }

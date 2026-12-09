@@ -235,7 +235,6 @@ struct AppSettings: Codable {
     var colors: [BulbColor]
     var scenes: [LightScene]
     var autoStartSceneID: UUID?
-    var keepRunningInBackground: Bool
     var runIntent: RunIntent
     var lastSceneID: UUID?
     var lastSceneName: String
@@ -253,7 +252,6 @@ struct AppSettings: Codable {
         case colors
         case scenes
         case autoStartSceneID
-        case keepRunningInBackground
         case runIntent
         case lastSceneID
         case lastSceneName
@@ -262,7 +260,7 @@ struct AppSettings: Codable {
         case textSize
     }
 
-    init(bulbs: [BulbDevice], brightness: Double, speed: Double, style: ColorStyle, colors: [BulbColor], scenes: [LightScene], autoStartSceneID: UUID?, keepRunningInBackground: Bool, runIntent: RunIntent, lastSceneID: UUID?, lastSceneName: String, resumeLastScene: Bool, accentColor: BulbColor) {
+    init(bulbs: [BulbDevice], brightness: Double, speed: Double, style: ColorStyle, colors: [BulbColor], scenes: [LightScene], autoStartSceneID: UUID?, runIntent: RunIntent, lastSceneID: UUID?, lastSceneName: String, resumeLastScene: Bool, accentColor: BulbColor) {
         self.bulbs = bulbs
         self.brightness = brightness
         self.speed = speed
@@ -270,7 +268,6 @@ struct AppSettings: Codable {
         self.colors = colors
         self.scenes = scenes
         self.autoStartSceneID = autoStartSceneID
-        self.keepRunningInBackground = keepRunningInBackground
         self.runIntent = runIntent
         self.lastSceneID = lastSceneID
         self.lastSceneName = lastSceneName
@@ -302,7 +299,6 @@ struct AppSettings: Codable {
         colors = try container.decodeIfPresent([BulbColor].self, forKey: .colors) ?? fallback.colors
         scenes = try container.decodeIfPresent([LightScene].self, forKey: .scenes) ?? []
         autoStartSceneID = try container.decodeIfPresent(UUID.self, forKey: .autoStartSceneID)
-        keepRunningInBackground = try container.decodeIfPresent(Bool.self, forKey: .keepRunningInBackground) ?? false
         runIntent = try container.decodeIfPresent(RunIntent.self, forKey: .runIntent) ?? .stoppedByMe
         lastSceneID = try container.decodeIfPresent(UUID.self, forKey: .lastSceneID)
         lastSceneName = try container.decodeIfPresent(String.self, forKey: .lastSceneName) ?? "My colors"
@@ -324,7 +320,6 @@ struct AppSettings: Codable {
         ],
         scenes: [],
         autoStartSceneID: nil,
-        keepRunningInBackground: false,
         runIntent: .stoppedByMe,
         lastSceneID: nil,
         lastSceneName: "My colors",

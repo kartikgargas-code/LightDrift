@@ -240,6 +240,7 @@ final class YeelightFinder {
     private var nextNumber = 1
     private var found: [String] = []
     private var isRunning = false
+    private var activeConnections: [NWConnection] = []
     private var completion: (([String]) -> Void)?
 
     private let batchSize = 32
@@ -256,6 +257,14 @@ final class YeelightFinder {
 
     func cancel() {
         isRunning = false
+        queue.async { [weak self] in
+            guard let self = self else { return }
+            for connection in self.activeConnections {
+                connection.stateUpdateHandler = nil
+                connection.cancel()
+            }
+            self.activeConnections.removeAll()
+        }
     }
 
     private func scanBatch() {
@@ -286,6 +295,7 @@ final class YeelightFinder {
             batch.append(conn)
         }
         nextNumber = end + 1
+        activeConnections = batch
 
         queue.asyncAfter(deadline: .now() + batchWait) { [weak self] in
             guard let self = self else { return }
@@ -293,6 +303,7 @@ final class YeelightFinder {
                 conn.stateUpdateHandler = nil
                 conn.cancel()
             }
+            self.activeConnections.removeAll()
             self.scanBatch()
         }
     }

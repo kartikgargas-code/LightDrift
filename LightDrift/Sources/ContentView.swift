@@ -260,15 +260,6 @@ struct BulbsTab: View {
                 .background(.bar)
         }
         .navigationTitle("Bulbs")
-        .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
-                NavigationLink {
-                    MainControlsView(model: model)
-                } label: {
-                    Text("Main")
-                }
-            }
-        }
     }
 
     private func heightForCards(in availableHeight: CGFloat) -> CGFloat {
@@ -487,12 +478,10 @@ struct MainControlPanel: View {
         HStack(spacing: 10) {
             VerticalValueWheel(title: "Brightness", range: 1...100, unit: "%", value: model.settings.brightness) {
                 model.settings.brightness = $0
-                model.flushPendingFlows()
             }
             .frame(height: sliderHeight)
             VerticalValueWheel(title: "Time for each color", range: 2...60, unit: " sec", value: model.settings.speed) {
                 model.settings.speed = $0
-                model.flushPendingFlows()
             }
             .frame(height: sliderHeight)
         }
@@ -593,23 +582,13 @@ struct SettingsTab: View {
 
     private var backgroundSection: some View {
         SettingsGroup(title: "Background") {
-            VStack(alignment: .leading, spacing: 14) {
-                Toggle(
-                    "Resume last scene",
-                    isOn: Binding(
-                        get: { model.settings.resumeLastScene },
-                        set: { model.settings.resumeLastScene = $0 }
-                    )
+            Toggle(
+                "Resume last scene",
+                isOn: Binding(
+                    get: { model.settings.resumeLastScene },
+                    set: { model.settings.resumeLastScene = $0 }
                 )
-                Divider()
-                Toggle(
-                    "Keep running in background",
-                    isOn: Binding(
-                        get: { model.settings.keepRunningInBackground },
-                        set: { model.settings.keepRunningInBackground = $0 }
-                    )
-                )
-            }
+            )
         }
     }
 

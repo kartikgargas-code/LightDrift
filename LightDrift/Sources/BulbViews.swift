@@ -178,13 +178,11 @@ struct MyControlPanel: View {
             VerticalValueWheel(title: "Brightness", range: 1...100, unit: "%", value: bulb.ownBrightness) { newValue in
                 var brightness = model.ownBrightnessBinding(for: id)
                 brightness.wrappedValue = newValue
-                model.flushPendingFlows()
             }
             .frame(height: sliderHeight)
             VerticalValueWheel(title: "Time for each color", range: 2...60, unit: " sec", value: bulb.ownSpeed) { newValue in
                 var speed = model.ownSpeedBinding(for: id)
                 speed.wrappedValue = newValue
-                model.flushPendingFlows()
             }
             .frame(height: sliderHeight)
         }

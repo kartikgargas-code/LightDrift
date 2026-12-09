@@ -24,10 +24,6 @@
     <string>16.0</string>
     <key>NSLocalNetworkUsageDescription</key>
     <string>LightDrift talks to your bulb on your home Wi-Fi.</string>
-    <key>UIBackgroundModes</key>
-    <array>
-        <string>audio</string>
-    </array>
     <key>UILaunchScreen</key>
     <dict/>
     <key>UISupportedInterfaceOrientations</key>

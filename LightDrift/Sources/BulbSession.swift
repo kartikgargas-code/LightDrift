@@ -43,6 +43,7 @@ final class BulbSession: ObservableObject, Identifiable {
     private var lastYeelightPulseAt = Date.distantPast
     private var lastYeelightChangeAt = Date.distantPast
     private var flowActive = false
+    private var awaitingForegroundFlowStatus = false
     private var flowUnsupported = false
     private var flowWork: DispatchWorkItem?
     private var flowStartReplyID: Int?
@@ -206,6 +207,7 @@ final class BulbSession: ObservableObject, Identifiable {
         sceneRunning = true
         sceneStart = clockStart
 
+        guard !isSuspended else { return }
         guard device.kind == .yeelight else { return }
         let reason = brightnessOnly ? "brightness slider" : "main control changed"
         if solid {
@@ -334,11 +336,12 @@ final class BulbSession: ObservableObject, Identifiable {
         }
     }
 
-    /// While the app is in the background with no silent audio, nothing is sent and no timer runs.
+    /// Leave the bulb at its last color, without sending power or flow-stop commands.
     func setSuspended(_ suspended: Bool) {
         guard suspended != isSuspended, !isStopped else { return }
         isSuspended = suspended
         if suspended {
+            awaitingForegroundFlowStatus = device.kind == .yeelight && sceneRunning && flowActive && !solid && !flowUnsupported
             timer?.invalidate()
             timer = nil
             flowWork?.cancel()
@@ -355,7 +358,17 @@ final class BulbSession: ObservableObject, Identifiable {
             statusQueued = false
             for (_, work) in powerRetryWorkItems { work.cancel() }
             powerRetryWorkItems.removeAll()
-            log("resting while the app is in the background")
+            connectionReady = false
+            probeOutstanding = false
+            probeSentAt = nil
+            pendingStatusProbe = false
+            wiz?.cancel()
+            yeelight?.cancel()
+            if device.kind == .wiz {
+                sceneRunning = false
+                sceneStart = nil
+                solidSent = false
+            }
         } else {
             log("waking up")
             startTimer()
@@ -459,6 +472,7 @@ final class BulbSession: ObservableObject, Identifiable {
     }
 
     private func sendWizStatus() {
+        guard !isSuspended else { return }
         probeOutstanding = true
         probeSentAt = Date()
         lastProbeAt = Date()
@@ -631,11 +645,12 @@ final class BulbSession: ObservableObject, Identifiable {
     }
 
     private func sendYeelightStatus() {
+        guard !isSuspended else { return }
         statusQueued = true
         lastProbeAt = Date()
         log("status check sent")
         sendYeelight(
-            ["method": "get_prop", "params": ["power", "rgb", "bright"]],
+            ["method": "get_prop", "params": ["power", "rgb", "bright", "flowing"]],
             label: "status",
             kind: .status,
             fixedID: statusID
@@ -695,6 +710,15 @@ final class BulbSession: ObservableObject, Identifiable {
             if values[0] == "on" { recordActualPower(true) }
             if values[0] == "off" { recordActualPower(false) }
             if let bright = Int(values[2]) { checkYeelightBrightness(reported: bright) }
+            if awaitingForegroundFlowStatus, values.count >= 4 {
+                awaitingForegroundFlowStatus = false
+                flowActive = values[3] == "1"
+                if flowActive {
+                    log("the bulb's existing flow is still running")
+                } else if sceneRunning && !heldOff {
+                    scheduleFlow(delay: 0.3, reason: "flow stopped while the app was closed")
+                }
+            }
         }
         noteHeard()
     }
@@ -702,6 +726,12 @@ final class BulbSession: ObservableObject, Identifiable {
     private func handleYeelightProps(_ params: [String: Any]) {
         if let flowing = params["flowing"] as? Int {
             flowActive = flowing != 0
+            if awaitingForegroundFlowStatus {
+                awaitingForegroundFlowStatus = false
+                if !flowActive && sceneRunning && !heldOff {
+                    scheduleFlow(delay: 0.3, reason: "flow stopped while the app was closed")
+                }
+            }
         }
         if let bright = params["bright"] as? Int {
             checkYeelightBrightness(reported: bright)
@@ -723,6 +753,7 @@ final class BulbSession: ObservableObject, Identifiable {
     // MARK: - Shared connection state
 
     private func handleState(_ state: String) {
+        guard !isSuspended else { return }
         lastConnectionState = state
         connectionReady = state == "ready"
         if connectionReady {
@@ -737,7 +768,7 @@ final class BulbSession: ObservableObject, Identifiable {
                 sendYeelightStatus()
             }
         }
-        if connectionReady && device.kind == .yeelight && sceneRunning && !flowUnsupported && !solid {
+        if connectionReady && device.kind == .yeelight && sceneRunning && !flowUnsupported && !solid && !awaitingForegroundFlowStatus {
             scheduleFlow(delay: 0.6, reason: "bulb back")
         }
     }
@@ -778,6 +809,7 @@ final class BulbSession: ObservableObject, Identifiable {
     }
 
     private func connectFresh(reason: String) {
+        guard !isSuspended else { return }
         connectionReady = false
         connectionWaitReported = false
         solidSent = false
@@ -786,8 +818,10 @@ final class BulbSession: ObservableObject, Identifiable {
         if device.kind == .yeelight {
             flowWork?.cancel()
             flowWork = nil
-            flowActive = false
-            flowSignature = ""
+            if !awaitingForegroundFlowStatus {
+                flowActive = false
+                flowSignature = ""
+            }
             flowStartReplyID = nil
             flowCheckWork?.cancel()
             flowCheckWork = nil
@@ -813,6 +847,7 @@ final class BulbSession: ObservableObject, Identifiable {
     // MARK: - Driving the bulb
 
     private func tickWiz(now: Date) {
+        guard !isSuspended else { return }
         guard !heldOff else { return }
         guard !solid || !solidSent else { return }
         guard canDriveScene() else { return }
@@ -837,7 +872,7 @@ final class BulbSession: ObservableObject, Identifiable {
     /// Only for a bulb that answers "method not supported": one color every 3 seconds, never more.
     /// A bulb that runs a flow is never driven this way, because the flow runs on the bulb by itself.
     private func scheduleFallbackStep() {
-        guard flowUnsupported, sceneRunning, !heldOff, !isStopped, fallbackWork == nil else { return }
+        guard flowUnsupported, sceneRunning, !heldOff, !isStopped, !isSuspended, fallbackWork == nil else { return }
         let work = DispatchWorkItem { [weak self] in
             guard let self = self else { return }
             self.fallbackWork = nil
@@ -872,17 +907,11 @@ final class BulbSession: ObservableObject, Identifiable {
     private func scheduleFlow(delay: TimeInterval = 0.6, reason: String = "main control changed") {
         flowWork?.cancel()
         discardQueuedFlows()
-        guard sceneRunning, !heldOff, !flowUnsupported, !solid, !isQuotaPaused() else { return }
+        guard sceneRunning, !heldOff, !isSuspended, !flowUnsupported, !solid, !isQuotaPaused() else { return }
         flowPendingReason = reason
         let work = DispatchWorkItem { [weak self] in self?.startFlowIfReady() }
         flowWork = work
         DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
-    }
-
-    func flushPendingFlow() {
-        guard flowWork != nil else { return }
-        flowWork?.cancel()
-        startFlowIfReady()
     }
 
     private func discardQueuedFlows() {
@@ -1097,7 +1126,7 @@ final class BulbSession: ObservableObject, Identifiable {
     }
 
     private func pumpYeelightQueue() {
-        guard !isStopped, !isQuotaPaused() else { return }
+        guard !isStopped, !isSuspended, !isQuotaPaused() else { return }
         while !yeelightQueue.isEmpty {
             let now = Date()
             yeelightSendTimes = yeelightSendTimes.filter { now.timeIntervalSince($0) < 60 }
@@ -1142,6 +1171,7 @@ final class BulbSession: ObservableObject, Identifiable {
 
     @discardableResult
     private func sendYeelight(_ command: [String: Any], label: String, kind: YeelightKind = .color, fixedID: Int? = nil) -> Int {
+        guard !isSuspended else { return -1 }
         if kind == .power {
             return sendYeelightPriority(command, label: label)
         }
