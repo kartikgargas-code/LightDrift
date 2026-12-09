@@ -629,6 +629,7 @@ final class AppModel: ObservableObject {
                 clockStart: driverClockStart
             )
         }
+        updateScreenAwake()
     }
 
     private func storeDevice(_ device: BulbDevice) {
@@ -783,18 +784,16 @@ final class AppModel: ObservableObject {
         saveWorkItem = nil
         SettingsStore.save(settings)
         applySuspension()
-        Log.line("WiZ scene stops while the app is closed; Yeelight flow keeps running")
+        Log.line("background: all work stopped")
     }
 
     private func appWillEnterForeground() {
         isInBackground = false
-        wizScenePaused = !settings.resumeLastScene
+        wizScenePaused = false
+        driverClockStart = Date()
         applySuspension()
-        if settings.resumeLastScene {
-            driverClockStart = Date()
-            syncSceneToSessions()
-        }
-        Log.line("App came back to foreground")
+        syncSceneToSessions()
+        Log.line("foreground: reconnected")
         if settings.resumeLastScene && settings.runIntent == .runningScene && !isRunning {
             restoreLastScene()
         }
@@ -823,6 +822,24 @@ final class AppModel: ObservableObject {
             startKeeper()
         }
         sessions.forEach { $0.setSuspended(suspend) }
+        updateScreenAwake()
+    }
+
+    /// The screen stays awake only while the app is open and a WiZ bulb is showing a scene or a color list.
+    private func updateScreenAwake() {
+        UIApplication.shared.isIdleTimerDisabled = !isInBackground && wizBulbIsShowingColors()
+    }
+
+    private func wizBulbIsShowingColors() -> Bool {
+        sessions.contains { session in
+            guard session.kind == .wiz else { return false }
+            guard let bulb = settings.bulbs.first(where: { $0.id == session.id }) else { return false }
+            guard !bulb.isHeldOff else { return false }
+            let bulbColors = bulb.followsMain ? (settings.mode == .scene ? settings.colors : [settings.mainColor]) : bulb.ownColors
+            guard !bulbColors.isEmpty else { return false }
+            guard bulb.followsMain else { return true }
+            return settings.mode == .oneColor || isRunning || manuallyRunningBulbs.contains(session.id)
+        }
     }
 
     private func scheduleSave() {
